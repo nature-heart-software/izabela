@@ -36,13 +36,25 @@ export const api = (type?: 'remote' | 'local') => {
   return localAxiosApi
 }
 
-function throwIfError(response: Response) {
-  if (!response.ok) {
-    throw Object.assign(new Error(`HTTP error! Status: ${response.status}`), {
-      status: response.status,
-    })
+async function throwIfError(response: Response) {
+  if (response.ok) return response
+  // Keep the server's explanation (e.g. `{ error: "Your API key is invalid" }`)
+  // so session errors can show it; axios exposes the same shape as response.data.
+  const text = await response.text().catch(() => '')
+  let data: unknown = text
+  try {
+    data = JSON.parse(text)
+  } catch {
+    // Plain-text error bodies are kept as-is.
   }
-  return response
+  const message =
+    data && typeof data === 'object' && typeof (data as any).error === 'string'
+      ? (data as any).error
+      : `HTTP error! Status: ${response.status}`
+  throw Object.assign(new Error(message), {
+    status: response.status,
+    response: { status: response.status, data },
+  })
 }
 
 export const fetchApi = (

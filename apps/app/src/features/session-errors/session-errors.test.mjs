@@ -93,14 +93,19 @@ test('renderer reports carry only normalized metadata through the IPC boundary',
     },
   )
   reportProviderError(
-    Object.assign(Error('private request body and credential'), {
+    Object.assign(Error('Quota exceeded for this account.'), {
       status: 402,
-      config: { headers: { Authorization: 'private credential' } },
+      config: {
+        headers: { Authorization: 'private credential' },
+        data: 'private request body',
+      },
     }),
     'speech',
     'openai',
   )
   assert.equal(f.store.entries[0].category, 'subscription')
+  assert.equal(sent[0].message, 'Quota exceeded for this account.')
+  assert.equal(f.store.entries[0].message, 'Quota exceeded for this account.')
   assert.doesNotMatch(
     JSON.stringify(sent),
     /private|request body|Authorization/,
@@ -154,7 +159,7 @@ test('registered opaque plugin IDs survive reporting IPC and main history into o
       },
     },
   )
-  const error = Object.assign(Error('PRIVATE_ERROR_MESSAGE'), {
+  const error = Object.assign(Error('Provider explanation'), {
     status: 402,
     headers: { Authorization: 'PRIVATE_HEADER' },
     config: { data: 'PRIVATE_REQUEST_BODY' },
@@ -192,15 +197,16 @@ test('registered opaque plugin IDs survive reporting IPC and main history into o
   }
   assert.doesNotMatch(
     JSON.stringify({ sent, state: f.main.read() }),
-    /PRIVATE_ERROR_MESSAGE|PRIVATE_HEADER|PRIVATE_REQUEST_BODY|Authorization|headers|config/,
+    /PRIVATE_HEADER|PRIVATE_REQUEST_BODY|Authorization|headers|config/,
   )
 })
 
 test('a reported provider failure becomes safe session history and clear retains session occurrence', async () => {
   const f = fixture()
   await f.report(
-    Object.assign(Error('private request text and token'), {
+    Object.assign(Error('socket hang up'), {
       code: 'ECONNRESET',
+      config: { data: 'private request text', headers: { token: 'secret' } },
     }),
     'speech',
     'openai',
@@ -210,7 +216,11 @@ test('a reported provider failure becomes safe session history and clear retains
   assert.equal(state.entries[0].category, 'connection')
   assert.equal(state.entries[0].operation, 'speech')
   assert.equal(state.hasOccurred, true)
-  assert.doesNotMatch(JSON.stringify(state), /private|request text|token/)
+  assert.equal(state.entries[0].message, 'socket hang up')
+  assert.doesNotMatch(
+    JSON.stringify(state),
+    /private|request text|token|secret/,
+  )
   await f.main.clear()
   assert.equal(f.store.entries.length, 0)
   assert.equal(f.store.hasOccurred, true)
@@ -235,4 +245,79 @@ test('remove closes one session error and ignores unknown or invalid ids', async
   assert.equal(f.store.entries.length, 2)
   assert.equal(f.store.revision, revision + 1)
   assert.equal(f.store.hasOccurred, true)
+})
+
+test('keeps the provider message from API response bodies and ignores generic transport text', async () => {
+  const cases = [
+    [
+      {
+        message: 'Request failed with status code 401',
+        response: {
+          status: 401,
+          data: { error: 'Your API key is invalid or has expired.' },
+        },
+      },
+      'Your API key is invalid or has expired.',
+    ],
+    [
+      { response: { status: 400, data: { error: { message: 'Bad voice' } } } },
+      'Bad voice',
+    ],
+    [
+      { response: { status: 422, data: { detail: { message: 'Too long' } } } },
+      'Too long',
+    ],
+    [
+      { error: { message: 'You exceeded your current quota.' } },
+      'You exceeded your current quota.',
+    ],
+    [{ message: 'HTTP error! Status: 500' }, undefined],
+    [{ message: 'Request failed with status code 500' }, undefined],
+    [{ response: { status: 502, data: '<html>Bad gateway</html>' } }, undefined],
+    [{ status: 402 }, undefined],
+  ]
+  for (const [error, message] of cases) {
+    const f = fixture()
+    await f.report(error, 'speech', 'izabela')
+    assert.equal(f.store.entries[0].message, message, JSON.stringify(error))
+  }
+})
+
+test('classifies network codes carried inside proxied API messages as connection failures', async () => {
+  const f = fixture()
+  await f.report(
+    {
+      status: 500,
+      response: {
+        status: 500,
+        data: { error: 'getaddrinfo ENOTFOUND cognito-identity.example.com' },
+      },
+    },
+    'speech',
+    'amazon-polly',
+  )
+  assert.equal(f.store.entries[0].category, 'connection')
+  assert.equal(
+    f.store.entries[0].message,
+    'getaddrinfo ENOTFOUND cognito-identity.example.com',
+  )
+})
+
+test('redacts credential-looking values and bounds provider messages', async () => {
+  const f = fixture()
+  await f.report(
+    Error(
+      'Rejected Bearer abc.def-123 with api_key=hunter2 token: s3cr3t key "sk-proj-abcdefghijk" id ' +
+        'A'.repeat(40),
+    ),
+    'translation',
+    'custom',
+  )
+  const { message } = f.store.entries[0]
+  assert.doesNotMatch(message, /abc\.def-123|hunter2|s3cr3t|sk-proj|A{32}/)
+  assert.match(message, /Bearer \[redacted\]/)
+  await f.report(Error('x '.repeat(400)), 'translation', 'custom')
+  assert.ok(f.store.entries[1].message.length <= 300)
+  f.main.report({ category: 'other', operation: 'speech', message: { raw: 1 } })
+  assert.equal(f.store.entries.at(-1).message, undefined)
 })

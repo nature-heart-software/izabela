@@ -10,8 +10,17 @@ export function normalizeProviderId(value: unknown): string | undefined {
     : undefined
 }
 
+// The renderer sanitizes messages; main only accepts bounded strings across IPC.
+export function normalizeErrorMessage(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const message = value.trim()
+  return message ? message.slice(0, 300) : undefined
+}
+
 export default {
-  report(input: Pick<SessionError, 'category' | 'operation' | 'provider'>) {
+  report(
+    input: Pick<SessionError, 'category' | 'operation' | 'provider' | 'message'>,
+  ) {
     const store = useSessionErrorsStore()
     const revision = store.revision + 1
     const entry: SessionError = {
@@ -29,6 +38,7 @@ export default {
         ? input.operation
         : 'provider',
       provider: normalizeProviderId(input?.provider),
+      message: normalizeErrorMessage(input?.message),
     }
     store.$patch({
       entries: [...store.entries, entry],

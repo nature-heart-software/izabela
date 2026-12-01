@@ -21,7 +21,6 @@
       >
         <template #default="toast">
           <Toast.Root
-            :class="css({ '&[data-state=closed]': { display: 'none' } })"
             :style="{
               position: 'relative',
               inset: 'auto',
@@ -29,56 +28,60 @@
               width: '100%',
             }"
           >
-            <NvAlert type="error">
-              <NvGroup align="start" justify="between" noWrap>
-                <NvStack
-                  :class="css({ flex: '1 1 0% !important', minWidth: '0' })"
-                >
-                  <Toast.Title as-child
-                    ><NvText>{{ toast.title }}</NvText></Toast.Title
-                  >
-                  <Toast.Description as-child
-                    ><NvStack>
-                      <NvText>{{ toast.meta?.source }}</NvText>
-                      <NvText>{{ toast.description }}</NvText>
-                      <NvText type="caption"
-                        ><time :datetime="toast.meta?.createdAt">{{
-                          formatSessionErrorTime(toast.meta?.createdAt)
-                        }}</time></NvText
+            <!-- Same fade as every overlay; Ark unmounts only after removeDelay lets it finish. -->
+            <Toast.Context v-slot="api">
+              <Transition appear>
+                <NvAlert v-if="api.visible" type="error">
+                  <NvGroup align="start" justify="between" noWrap>
+                    <NvStack
+                      :class="css({ flex: '1 1 0% !important', minWidth: '0' })"
+                    >
+                      <Toast.Title as-child
+                        ><NvText>{{ toast.title }}</NvText></Toast.Title
                       >
-                    </NvStack></Toast.Description
-                  >
-                </NvStack>
-                <NvGroup :class="css({ flexShrink: 0 })" noWrap>
-                  <NvTooltip>
-                    <NvText>{{
-                      copied.has(toast.id) ? 'Copied' : 'Copy error'
-                    }}</NvText>
-                    <template #reference>
-                      <NvButton
-                        :icon-name="copied.has(toast.id) ? 'check' : 'copy'"
-                        size="sm"
-                        :aria-label="
+                      <Toast.Description as-child
+                        ><NvStack>
+                          <NvText>{{ toast.description }}</NvText>
+                          <NvText type="caption"
+                            ><time :datetime="toast.meta?.createdAt">{{
+                              formatSessionErrorTime(toast.meta?.createdAt)
+                            }}</time></NvText
+                          >
+                        </NvStack></Toast.Description
+                      >
+                    </NvStack>
+                    <NvGroup :class="css({ flexShrink: 0 })" noWrap>
+                      <NvTooltip>
+                        <NvText>{{
                           copied.has(toast.id) ? 'Copied' : 'Copy error'
-                        "
-                        @click="copy(toast.id, toast.meta?.error)"
-                      />
-                    </template>
-                  </NvTooltip>
-                  <NvTooltip>
-                    <NvText>Dismiss notification</NvText>
-                    <template #reference>
-                      <Toast.CloseTrigger as-child
-                        ><NvButton
-                          icon-name="times"
-                          size="sm"
-                          aria-label="Dismiss notification"
-                      /></Toast.CloseTrigger>
-                    </template>
-                  </NvTooltip>
-                </NvGroup>
-              </NvGroup>
-            </NvAlert>
+                        }}</NvText>
+                        <template #reference>
+                          <NvButton
+                            :icon-name="copied.has(toast.id) ? 'check' : 'copy'"
+                            size="sm"
+                            :aria-label="
+                              copied.has(toast.id) ? 'Copied' : 'Copy error'
+                            "
+                            @click="copy(toast.id, toast.meta?.error)"
+                          />
+                        </template>
+                      </NvTooltip>
+                      <NvTooltip>
+                        <NvText>Dismiss notification</NvText>
+                        <template #reference>
+                          <Toast.CloseTrigger as-child
+                            ><NvButton
+                              icon-name="times"
+                              size="sm"
+                              aria-label="Dismiss notification"
+                          /></Toast.CloseTrigger>
+                        </template>
+                      </NvTooltip>
+                    </NvGroup>
+                  </NvGroup>
+                </NvAlert>
+              </Transition>
+            </Toast.Context>
           </Toast.Root>
         </template>
       </Toaster>
@@ -200,16 +203,16 @@ watch(
           activeToasts.delete(oldest.id)
         }
       }
-      const { title, source, message } = describeSessionError(error)
+      const { title, message } = describeSessionError(error)
       toaster.create({
         id: `session-error-${error.id}`,
         type: 'error',
         title,
         description: message,
-        meta: { source, createdAt: error.createdAt, error },
-        // Auto-dismiss temporarily disabled: errors stay until closed manually.
-        // zag-js feeds this to setTimeout, which treats Infinity as 0, so use its max delay (~24.8 days).
-        duration: 2 ** 31 - 1,
+        meta: { createdAt: error.createdAt, error },
+        duration: 8000,
+        // Matches the shared 0.3s overlay fade-out before Ark unmounts the toast.
+        removeDelay: 300,
         onStatusChange({ status }) {
           if (status === 'visible')
             activeToasts.add(`session-error-${error.id}`)

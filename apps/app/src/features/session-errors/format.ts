@@ -1,11 +1,7 @@
 import type { SessionError } from './store'
 import { getProviderName } from './provider-name'
 
-const titles = {
-  connection: 'Connection error',
-  subscription: 'Subscription error',
-  other: 'Provider error',
-}
+// The category only picks fallback guidance when the provider gave no message.
 const messages = {
   connection: 'Could not connect. Check your connection and try again.',
   subscription:
@@ -20,17 +16,17 @@ const operations = {
   provider: 'Provider',
 }
 
-/** Display text built only from safe metadata; provider messages are never retained. */
+/** Display text built from safe metadata and the sanitized provider message. */
 export function describeSessionError(
-  error: Pick<SessionError, 'category' | 'operation' | 'provider'>,
+  error: Pick<SessionError, 'category' | 'operation' | 'provider' | 'message'>,
 ) {
   const providerName = getProviderName(error)
   return {
-    title: titles[error.category],
-    source: `${operations[error.operation]}${
+    title: `${operations[error.operation]}${
       providerName ? ` · ${providerName}` : ''
     }`,
-    message: messages[error.category],
+    // Prefer the provider's own explanation; fall back to generic guidance.
+    message: error.message || messages[error.category],
   }
 }
 
@@ -39,8 +35,8 @@ export function formatSessionErrorTime(createdAt?: string) {
 }
 
 export function formatSessionErrorForClipboard(error: SessionError) {
-  const { title, source, message } = describeSessionError(error)
-  return [title, source, message, new Date(error.createdAt).toLocaleString()]
+  const { title, message } = describeSessionError(error)
+  return [title, message, new Date(error.createdAt).toLocaleString()]
     .filter(Boolean)
     .join('\n')
 }

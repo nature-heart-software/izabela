@@ -10,6 +10,8 @@ export interface SessionError {
   operation: ErrorOperation
   /** Opaque engine ID; visible names come only from the operation's plugin manager. */
   provider?: string
+  /** The provider's own explanation, sanitized and length-bounded by the reporter. */
+  message?: string
 }
 
 export const useSessionErrorsStore = defineStore('session-errors', {

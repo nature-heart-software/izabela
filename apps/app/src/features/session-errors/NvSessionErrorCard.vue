@@ -3,7 +3,6 @@
     <NvGroup align="start" justify="between" noWrap>
       <NvStack :class="css({ flex: '1 1 0% !important', minWidth: '0' })">
         <NvText>{{ details.title }}</NvText>
-        <NvText>{{ details.source }}</NvText>
         <NvText>{{ details.message }}</NvText>
         <NvText type="caption">
           <time :datetime="error.createdAt">{{

@@ -281,7 +281,7 @@ it('shows new session errors as dismissible Ark toasts without stealing editor f
   document.body.append(editor)
   editor.focus()
   reportProviderError(
-    Object.assign(Error('PRIVATE_ERROR_MESSAGE'), {
+    Object.assign(Error('Upstream connection was reset.'), {
       code: 'ECONNRESET',
       headers: { Authorization: 'PRIVATE_HEADER' },
       config: { data: 'PRIVATE_REQUEST_BODY' },
@@ -293,15 +293,20 @@ it('shows new session errors as dismissible Ark toasts without stealing editor f
   expect(
     document.querySelector('[data-scope="toast"][data-part="root"]'),
   ).not.toBeNull()
-  expect(document.body.textContent).toContain('Connection error')
+  // The title names the operation and provider; generic category titles are gone.
+  expect(
+    document
+      .querySelector('[data-scope="toast"][data-part="title"]')
+      ?.textContent?.trim(),
+  ).toBe('Speech · Future Voice Plugin')
+  expect(document.body.textContent).not.toContain('Connection error')
   const description = document.querySelector(
     '[data-scope="toast"][data-part="description"]',
   )!
   expect(
     [...description.children].map((line) => line.textContent?.trim()),
   ).toEqual([
-    'Speech · Future Voice Plugin',
-    'Could not connect. Check your connection and try again.',
+    'Upstream connection was reset.',
     new Date(errors.entries[0].createdAt).toLocaleTimeString(),
   ])
   expect(description.querySelector('time')?.getAttribute('datetime')).toBe(
@@ -320,8 +325,10 @@ it('shows new session errors as dismissible Ark toasts without stealing editor f
   await flushPromises()
   const copied =
     imports['@/utils/text'].copyTextToClipboard.mock.calls.at(-1)[0]
-  expect(copied).toContain('Connection error')
-  expect(copied).toContain('Speech · Future Voice Plugin')
+  expect(copied.split(/\n/).slice(0, 2)).toEqual([
+    'Speech · Future Voice Plugin',
+    'Upstream connection was reset.',
+  ])
   expect(copied).not.toMatch(/PRIVATE_|Authorization|@acme/)
   expect(
     document.querySelector('[data-scope="toast"] [aria-label="Copied"]'),
@@ -494,7 +501,9 @@ it('lists session errors as safe cards in the errors dialog, newest first', asyn
   expect(cards()).toHaveLength(entries.length)
   const rows = cards().map((card) => card.textContent)
   // Newest first: the last reported entry renders on top.
-  expect(rows[0]).toContain('Provider error')
+  expect(rows[0]).toContain(
+    'The provider could not complete this operation.',
+  )
   expect(rows.at(-1)).toContain('Speech · Future Voice Plugin')
   expect(rows.find((row) => row?.includes('Speech recognition'))).toContain(
     'Future Recognition Plugin',
@@ -531,6 +540,7 @@ it('closes one error card at a time through main and copies a safe error summary
       category: 'subscription',
       operation: 'translation',
       provider: 'https://private.example/token',
+      message: 'Your API key is invalid or has expired.',
       createdAt: '2026-01-01T12:00:00Z',
     },
   ]
@@ -544,7 +554,7 @@ it('closes one error card at a time through main and copies a safe error summary
     ...document.querySelectorAll<HTMLElement>('[data-session-error-card]'),
   ]
   const connection = cards().find((card) =>
-    card.textContent?.includes('Connection error'),
+    card.textContent?.includes('Speech · Future Voice Plugin'),
   )!
   connection
     .querySelector<HTMLButtonElement>('[aria-label="Copy error"]')!
@@ -552,11 +562,10 @@ it('closes one error card at a time through main and copies a safe error summary
   await flushPromises()
   const copied =
     imports['@/utils/text'].copyTextToClipboard.mock.calls.at(-1)[0]
-  expect(copied).toContain('Connection error')
-  expect(copied).toContain('Speech · Future Voice Plugin')
-  expect(copied).toContain(
+  expect(copied.split(/\n/).slice(0, 2)).toEqual([
+    'Speech · Future Voice Plugin',
     'Could not connect. Check your connection and try again.',
-  )
+  ])
   expect(copied).not.toContain(futureEngineId)
   connection
     .querySelector<HTMLButtonElement>('[aria-label="Close error"]')!
@@ -564,7 +573,10 @@ it('closes one error card at a time through main and copies a safe error summary
   await flushPromises()
   expect(bridgeWindow.ElectronSessionErrors.remove).toHaveBeenCalledWith('1')
   expect(cards()).toHaveLength(1)
-  expect(cards()[0].textContent).toContain('Subscription error')
+  expect(cards()[0].textContent).toContain('Translation')
+  expect(cards()[0].textContent).toContain(
+    'Your API key is invalid or has expired.',
+  )
   expect(document.body.textContent).not.toContain('private')
 })
 it('opens the errors dialog from the error-history action', async () => {

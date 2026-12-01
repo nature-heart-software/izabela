@@ -21,6 +21,62 @@ const subscriptionCodes = new Set([
   'quota_exceeded',
 ])
 
+// Proxied failures (local or remote API servers) only carry the code inside their message.
+const connectionMessage =
+  /\b(ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNABORTED)\b/
+// Transport wrappers that say nothing about the provider's actual failure.
+const genericMessage =
+  /^(Request failed with status code \d+|HTTP error! Status: \d+|Network Error|Failed to fetch|fetch failed|NetworkError when attempting to fetch resource\.)$/
+export const MAX_ERROR_MESSAGE_LENGTH = 300
+
+/** Redact credential-looking values a provider might echo back. */
+export function sanitizeErrorMessage(text: string) {
+  const sanitized = text
+    .replace(/\bBearer\s+[\w.~+/-]+=*/gi, 'Bearer [redacted]')
+    .replace(
+      /\b((?:api[_-]?)?key|token|secret|password|access_token|signature)(["']?\s*[:=]\s*["']?)[^\s"'&,;]+/gi,
+      '$1$2[redacted]',
+    )
+    .replace(/\b(?:sk|pk|rk|xi)-[\w-]{8,}/g, '[redacted]')
+    .replace(/\b[A-Za-z0-9_-]{32,}\b/g, '[redacted]')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return sanitized.length > MAX_ERROR_MESSAGE_LENGTH
+    ? `${sanitized.slice(0, MAX_ERROR_MESSAGE_LENGTH - 1)}…`
+    : sanitized
+}
+
+/** The provider's own explanation, read from known response shapes only (never headers or request data). */
+export function getProviderErrorMessage(error: unknown): string | undefined {
+  const visited = new Set<unknown>()
+  function read(value: any, depth = 0): string | undefined {
+    if (typeof value === 'string')
+      return value.trim() && !genericMessage.test(value.trim())
+        ? value
+        : undefined
+    if (!value || typeof value !== 'object' || depth > 4 || visited.has(value))
+      return undefined
+    visited.add(value)
+    const data = value.response?.data
+    for (const candidate of [
+      data?.error,
+      data?.message,
+      data?.detail?.message,
+      data?.detail,
+      typeof data === 'string' && !/^\s*</.test(data) ? data : undefined,
+      value.error,
+      value.message,
+      value.cause,
+    ]) {
+      const message = read(candidate, depth + 1)
+      if (message) return message
+    }
+    return undefined
+  }
+  const message = read(error)
+  return message ? sanitizeErrorMessage(message) || undefined : undefined
+}
+
 /** Only inspect known metadata; never serialize an SDK error or request into UI state. */
 export function classifyProviderError(
   error: unknown,
@@ -45,6 +101,10 @@ export function classifyProviderError(
       return 'subscription'
     if (
       connectionCodes.has(value.code) ||
+      (typeof value.message === 'string' &&
+        connectionMessage.test(value.message)) ||
+      (typeof value.response?.data?.error === 'string' &&
+        connectionMessage.test(value.response.data.error)) ||
       (value.name === 'TypeError' &&
         /^(Failed to fetch|fetch failed|NetworkError when attempting to fetch resource\.)$/.test(
           value.message,
@@ -65,7 +125,7 @@ export function classifyProviderError(
   return classify(error)
 }
 
-/** Discard provider messages, request bodies and credentials before crossing IPC. */
+/** Keep only a sanitized provider message; request bodies, headers and credentials never cross IPC. */
 export function reportProviderError(
   error: unknown,
   operation: ErrorOperation,
@@ -73,7 +133,12 @@ export function reportProviderError(
 ) {
   const category = classifyProviderError(error)
   if (!category) return
-  const entry = { category, operation, provider: normalizeProviderId(provider) }
+  const entry = {
+    category,
+    operation,
+    provider: normalizeProviderId(provider),
+    message: getProviderErrorMessage(error),
+  }
   if (typeof window !== 'undefined') {
     void Promise.resolve(window.ElectronSessionErrors.report(entry)).catch(
       () => {},
