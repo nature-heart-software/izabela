@@ -9,6 +9,10 @@ function restartAsAdmin() {
   const deferred = Deferred()
   if (process.platform === 'win32') {
     const appPath = process.execPath
+    /* Start-Process returns only after the UAC prompt is accepted and the
+     * elevated process has been created, so that process would otherwise
+     * find this instance still holding the single instance lock and exit. */
+    app.releaseSingleInstanceLock()
     exec(
       `powershell -Command "Start-Process -FilePath '${appPath.replace(/'/g, "''")}' -Verb RunAs"`,
       (error) => {
@@ -16,6 +20,10 @@ function restartAsAdmin() {
           app.quit()
         } else {
           console.error('Failed to restart as admin:', error)
+          if (!app.requestSingleInstanceLock()) {
+            app.quit()
+            return
+          }
           deferred.resolve(true)
         }
       },
