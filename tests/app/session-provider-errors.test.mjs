@@ -189,3 +189,42 @@ for (const provider of [
     assert.equal(errors[0][2], ENGINE_ID)
   })
 }
+
+test('query failures are titled by the operation and engine their query names', () => {
+  const errors = []
+  const { sessionQueryOptions } = loadTypescript(
+    source('features/session-errors/plugin.ts'),
+    { '@/features/session-errors/report': reporter(errors) },
+  )
+  const { sessionErrorMeta } = loadTypescript(
+    source('features/session-errors/query.ts'),
+  )
+  const { onError } = sessionQueryOptions().queryClientConfig.queryCache.config
+  onError(failure, { meta: sessionErrorMeta('speech', 'aptts') })
+  onError(failure, { meta: sessionErrorMeta('translation', 'customtt') })
+  onError(failure, { meta: undefined })
+  onError(failure)
+  assert.deepEqual(
+    errors.map(([, operation, provider]) => [operation, provider]),
+    [
+      ['speech', 'aptts'],
+      ['translation', 'customtt'],
+      ['provider', undefined],
+      ['provider', undefined],
+    ],
+  )
+})
+
+test('every speech engine query names its engine for session errors', async () => {
+  const { readdir, readFile } = await import('node:fs/promises')
+  const engines = fileURLToPath(new URL('plugins/speech-engines/', root))
+  for (const engine of await readdir(engines)) {
+    const hooks = await readFile(`${engines}${engine}/hooks.ts`, 'utf8').catch(
+      () => '',
+    )
+    const queries = hooks.match(/\buseQuery(<[^>]*>)?\(/g)?.length ?? 0
+    const tagged =
+      hooks.match(/meta: sessionErrorMeta\('speech', ENGINE_ID\)/g)?.length ?? 0
+    assert.equal(tagged, queries, `${engine}: untagged useQuery call`)
+  }
+})

@@ -1,11 +1,22 @@
 import type { App } from 'vue'
 import { QueryCache } from 'vue-query'
 import { reportProviderError } from '@/features/session-errors/report'
+import type { SessionErrorQueryMeta } from '@/features/session-errors/query'
 
 export const sessionQueryOptions = () => ({
   queryClientConfig: {
     queryCache: new QueryCache({
-      onError: (error) => reportProviderError(error, 'provider'),
+      // Engine queries name their operation and engine via `meta` (see sessionErrorMeta).
+      onError: (error, query) => {
+        const source = (
+          query?.meta as Partial<SessionErrorQueryMeta> | undefined
+        )?.sessionError
+        reportProviderError(
+          error,
+          source?.operation ?? 'provider',
+          source?.provider,
+        )
+      },
     }),
   },
 })
