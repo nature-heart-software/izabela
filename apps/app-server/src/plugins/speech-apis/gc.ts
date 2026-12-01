@@ -20,7 +20,7 @@ const plugin: Izabela.Server.Plugin = ({ app, config }) => {
       )
       res.status(200).json(voices)
     } catch (e: any) {
-      handleError(res, 'Internal server error', e.message, 500)
+      handleError(res, 'Internal server error', e, 500)
     }
   }
 
@@ -61,7 +61,7 @@ const plugin: Izabela.Server.Plugin = ({ app, config }) => {
           'Content-Type': streamAudio ? 'audio/mpeg' : 'audio/wav',
         })
       } catch (e: any) {
-        handleError(res, 'Internal server error', e.message, 500)
+        handleError(res, 'Internal server error', e, 500)
       }
     }
   }

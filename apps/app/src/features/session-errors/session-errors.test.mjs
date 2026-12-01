@@ -273,7 +273,10 @@ test('keeps the provider message from API response bodies and ignores generic tr
     ],
     [{ message: 'HTTP error! Status: 500' }, undefined],
     [{ message: 'Request failed with status code 500' }, undefined],
-    [{ response: { status: 502, data: '<html>Bad gateway</html>' } }, undefined],
+    [
+      { response: { status: 502, data: '<html>Bad gateway</html>' } },
+      undefined,
+    ],
     [{ status: 402 }, undefined],
   ]
   for (const [error, message] of cases) {
@@ -320,4 +323,56 @@ test('redacts credential-looking values and bounds provider messages', async () 
   assert.ok(f.store.entries[1].message.length <= 300)
   f.main.report({ category: 'other', operation: 'speech', message: { raw: 1 } })
   assert.equal(f.store.entries.at(-1).message, undefined)
+})
+
+test('redacts AWS validation echoes and Cognito identity pool IDs', async () => {
+  const f = fixture()
+  await f.report(
+    {
+      response: {
+        status: 500,
+        data: {
+          error:
+            "1 validation error detected: Value 'azeazeazeaze' at 'identityPoolId' failed to satisfy constraint",
+        },
+      },
+    },
+    'speech',
+    'aptts',
+  )
+  await f.report(
+    Error(
+      'IdentityPool us-east-1:12345678-1234-1234-1234-123456789abc not found',
+    ),
+    'speech',
+    'aptts',
+  )
+  const [validation, pool] = f.store.entries.map((entry) => entry.message)
+  assert.equal(
+    validation,
+    "1 validation error detected: Value '[redacted]' at 'identityPoolId' failed to satisfy constraint",
+  )
+  assert.equal(pool, 'IdentityPool [redacted] not found')
+})
+
+test('classifies local API server failures from the forwarded code and provider status', async () => {
+  const cases = [
+    [{ error: 'getaddrinfo EAI_FAIL', code: 'ENOTFOUND' }, 'connection'],
+    [{ error: 'Payment required', status: 402 }, 'subscription'],
+    [{ error: 'Quota', code: 'insufficient_quota' }, 'subscription'],
+    [{ error: 'Unauthorized', status: 401 }, 'other'],
+  ]
+  for (const [data, category] of cases) {
+    const f = fixture()
+    await f.report(
+      Object.assign(Error('Request failed with status code 500'), {
+        status: 500,
+        response: { status: 500, data },
+      }),
+      'speech',
+      'aptts',
+    )
+    assert.equal(f.store.entries[0].category, category, JSON.stringify(data))
+    assert.equal(f.store.entries[0].message, data.error)
+  }
 })

@@ -142,49 +142,94 @@ describe('message receipt and error helper', () => {
     expect(second.id).not.toBe(first.id)
     expect(second.text).toBe('')
   })
-  it.each([
-    ['production', 500, 'reason'],
-    ['development', 500, 'fixture-detail'],
-    ['production', 400, 'fixture-detail'],
-    ['production', 0, 'fixture-detail'],
-  ])('error response in %s code %s', (env, code, error) => {
-    vi.stubEnv('NODE_ENV', env)
-    const response = {
-      status: vi.fn().mockReturnThis(),
-      json: vi.fn().mockReturnValue('sent'),
-    }
-    expect(
-      handleError(response as any, 'reason', 'fixture-detail', code as number),
-    ).toBe('sent')
-    expect(response.status).toHaveBeenCalledWith(code || 500)
-    expect(response.json).toHaveBeenCalledWith({ error })
+  const response = (req?: unknown, headersSent = false) => ({
+    req,
+    headersSent,
+    status: vi.fn().mockReturnThis(),
+    json: vi.fn().mockReturnValue('sent'),
+    end: vi.fn().mockReturnValue('ended'),
   })
-  describe('production log detail exposure', () => {
-    beforeEach(() => {
-      vi.stubEnv('NODE_ENV', 'production')
-      const response = { status: vi.fn().mockReturnThis(), json: vi.fn() }
-      handleError(
-        response as any,
-        'Internal server error',
-        'fixture-private-detail',
-        500,
-      )
-    })
-    it('characterizes HTTP-redacted errors still being logged verbatim', () => {
-      expect(console.log).toHaveBeenCalledWith(
-        'ERROR: Internal server error',
-        'fixture-private-detail',
-      )
-    })
-    it.fails(
-      '[known issue] production logs should redact provider-private error details',
-      () => {
-        expect(console.log).not.toHaveBeenCalledWith(
-          'ERROR: Internal server error',
-          'fixture-private-detail',
-        )
+  it.each([
+    ['production', 500],
+    ['development', 500],
+    ['production', 400],
+    ['production', 0],
+  ])('keeps the provider message in %s code %s', (env, code) => {
+    vi.stubEnv('NODE_ENV', env)
+    const res = response()
+    expect(
+      handleError(res as any, 'reason', Error('fixture-detail'), code),
+    ).toBe('sent')
+    expect(res.status).toHaveBeenCalledWith(code || 500)
+    expect(res.json).toHaveBeenCalledWith({ error: 'fixture-detail' })
+  })
+  it('falls back to the reason when the provider gave no message', () => {
+    const res = response()
+    handleError(res as any, 'reason', {}, 500)
+    expect(res.json).toHaveBeenCalledWith({ error: 'reason' })
+  })
+  it('removes the request credentials from provider messages and forwards code and status', () => {
+    vi.stubEnv('NODE_ENV', 'production')
+    const res = response({
+      body: {
+        credentials: {
+          identityPoolId: 'us-east-1:fixture-pool-secret',
+          nested: { apiKey: 'fixture-nested-key' },
+          region: 'us-east-1',
+        },
       },
+      headers: { authorization: 'Bearer fixture-bearer-token' },
+    })
+    handleError(
+      res as any,
+      'Internal server error',
+      Object.assign(
+        Error(
+          "1 validation error detected: Value 'us-east-1:fixture-pool-secret' at 'identityPoolId' in us-east-1 (fixture-nested-key, fixture-bearer-token)",
+        ),
+        { code: 'ValidationException', $metadata: { httpStatusCode: 400 } },
+      ),
+      500,
     )
+    expect(res.status).toHaveBeenCalledWith(500)
+    expect(res.json).toHaveBeenCalledWith({
+      error:
+        "1 validation error detected: Value '[redacted]' at 'identityPoolId' in us-east-1 ([redacted], [redacted])",
+      code: 'ValidationException',
+      status: 400,
+    })
+  })
+  it('forwards network error codes for connection classification', () => {
+    const res = response()
+    handleError(
+      res as any,
+      'Internal server error',
+      Object.assign(Error('getaddrinfo ENOTFOUND host.invalid'), {
+        code: 'ENOTFOUND',
+      }),
+      500,
+    )
+    expect(res.json).toHaveBeenCalledWith({
+      error: 'getaddrinfo ENOTFOUND host.invalid',
+      code: 'ENOTFOUND',
+    })
+  })
+  it('only ends a response that already started streaming', () => {
+    const res = response(undefined, true)
+    expect(handleError(res as any, 'reason', Error('late'), 500)).toBe('ended')
+    expect(res.json).not.toHaveBeenCalled()
+    expect(res.status).not.toHaveBeenCalled()
+  })
+  it('never logs provider errors, which can echo credentials and reach main.log', () => {
+    vi.stubEnv('NODE_ENV', 'production')
+    vi.mocked(console.log).mockClear()
+    handleError(
+      response() as any,
+      'Internal server error',
+      Error('fixture-private-detail'),
+      500,
+    )
+    expect(console.log).not.toHaveBeenCalled()
   })
 })
 
@@ -226,20 +271,13 @@ describe('IBM websocket error callback', () => {
     boundary.ws[0].onerror()
     rejection = await observed
   })
-  it('characterizes websocket rejection without a reason throwing while reading e.message', () => {
-    expect(rejection).toBeInstanceOf(TypeError)
-    expect((rejection as Error).message).toBe(
-      "Cannot read properties of undefined (reading 'message')",
-    )
-    expect(response.status).not.toHaveBeenCalled()
+  it('turns a websocket rejection without a reason into a handled 500', () => {
+    expect(rejection).toBeUndefined()
+    expect(response.status).toHaveBeenCalledWith(500)
+    expect(response.json).toHaveBeenCalledWith({
+      error: 'Internal server error',
+    })
   })
-  it.fails(
-    '[known issue] IBM websocket error should produce a handled 500 rather than reject',
-    () => {
-      expect(rejection).toBeUndefined()
-      expect(response.status).toHaveBeenCalledWith(500)
-    },
-  )
 })
 
 describe('ElevenLabs disconnected response cancellation', () => {

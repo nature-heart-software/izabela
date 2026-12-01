@@ -29,9 +29,21 @@ const genericMessage =
   /^(Request failed with status code \d+|HTTP error! Status: \d+|Network Error|Failed to fetch|fetch failed|NetworkError when attempting to fetch resource\.)$/
 export const MAX_ERROR_MESSAGE_LENGTH = 300
 
-/** Redact credential-looking values a provider might echo back. */
+/**
+ * Best-effort redaction of credential-looking values a provider might echo back.
+ * The local API server already removes the exact credentials it was sent; this
+ * covers providers called directly from the renderer and remote servers.
+ */
 export function sanitizeErrorMessage(text: string) {
   const sanitized = text
+    // AWS validation errors echo the rejected input: "Value 'x' at 'identityPoolId'".
+    .replace(/\bValue '[^']*' at '/g, "Value '[redacted]' at '")
+    .replace(/\bValue "[^"]*" at "/g, 'Value "[redacted]" at "')
+    // Cognito identity pool IDs ("us-east-1:<uuid>").
+    .replace(
+      /\b[a-z]{2}(?:-[a-z]+)+-\d:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi,
+      '[redacted]',
+    )
     .replace(/\bBearer\s+[\w.~+/-]+=*/gi, 'Bearer [redacted]')
     .replace(
       /\b((?:api[_-]?)?key|token|secret|password|access_token|signature)(["']?\s*[:=]\s*["']?)[^\s"'&,;]+/gi,
@@ -115,6 +127,8 @@ export function classifyProviderError(
       value.cause,
       value.error,
       value.response?.data?.error,
+      // The local API server forwards the provider's `code` and `status` here.
+      value.response?.data,
     ]) {
       if (!nested) continue
       const category = classify(nested, depth + 1)

@@ -29,7 +29,7 @@ const plugin: Izabela.Server.Plugin = ({ app, config }) => {
       })
       res.status(200).json(voices)
     } catch (e: any) {
-      handleError(res, 'Internal server error', e.message, 500)
+      handleError(res, 'Internal server error', e, 500)
     }
   }
 
@@ -108,7 +108,7 @@ const plugin: Izabela.Server.Plugin = ({ app, config }) => {
         'Content-Type': 'audio/mpeg',
       })
     } catch (e: any) {
-      return handleError(res, 'Internal server error', e.message, 500)
+      return handleError(res, 'Internal server error', e, 500)
     }
   }
   app.post('/api/tts/microsoft-azure/list-voices', listVoicesHandler)
