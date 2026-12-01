@@ -501,9 +501,7 @@ it('lists session errors as safe cards in the errors dialog, newest first', asyn
   expect(cards()).toHaveLength(entries.length)
   const rows = cards().map((card) => card.textContent)
   // Newest first: the last reported entry renders on top.
-  expect(rows[0]).toContain(
-    'The provider could not complete this operation.',
-  )
+  expect(rows[0]).toContain('The provider could not complete this operation.')
   expect(rows.at(-1)).toContain('Speech · Future Voice Plugin')
   expect(rows.find((row) => row?.includes('Speech recognition'))).toContain(
     'Future Recognition Plugin',

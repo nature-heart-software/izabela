@@ -19,7 +19,10 @@ export function normalizeErrorMessage(value: unknown): string | undefined {
 
 export default {
   report(
-    input: Pick<SessionError, 'category' | 'operation' | 'provider' | 'message'>,
+    input: Pick<
+      SessionError,
+      'category' | 'operation' | 'provider' | 'message'
+    >,
   ) {
     const store = useSessionErrorsStore()
     const revision = store.revision + 1
