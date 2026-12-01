@@ -29,26 +29,55 @@
               width: '100%',
             }"
           >
-            <NvAlert type="error" size="sm">
-              <span :class="hstack({ alignItems: 'start', gap: '3' })">
-                <span
-                  :class="vstack({ alignItems: 'start', gap: '1', flex: '1' })"
+            <NvAlert type="error">
+              <NvGroup align="start" justify="between" noWrap>
+                <NvStack
+                  :class="css({ flex: '1 1 0% !important', minWidth: '0' })"
                 >
                   <Toast.Title as-child
                     ><NvText>{{ toast.title }}</NvText></Toast.Title
                   >
                   <Toast.Description as-child
-                    ><NvText>{{ toast.description }}</NvText></Toast.Description
+                    ><NvStack>
+                      <NvText>{{ toast.meta?.source }}</NvText>
+                      <NvText>{{ toast.description }}</NvText>
+                      <NvText type="caption"
+                        ><time :datetime="toast.meta?.createdAt">{{
+                          formatSessionErrorTime(toast.meta?.createdAt)
+                        }}</time></NvText
+                      >
+                    </NvStack></Toast.Description
                   >
-                </span>
-                <Toast.CloseTrigger as-child
-                  ><NvButton
-                    icon-name="times"
-                    type="plain"
-                    size="sm"
-                    aria-label="Dismiss notification"
-                /></Toast.CloseTrigger>
-              </span>
+                </NvStack>
+                <NvGroup :class="css({ flexShrink: 0 })" noWrap>
+                  <NvTooltip>
+                    <NvText>{{
+                      copied.has(toast.id) ? 'Copied' : 'Copy error'
+                    }}</NvText>
+                    <template #reference>
+                      <NvButton
+                        :icon-name="copied.has(toast.id) ? 'check' : 'copy'"
+                        size="sm"
+                        :aria-label="
+                          copied.has(toast.id) ? 'Copied' : 'Copy error'
+                        "
+                        @click="copy(toast.id, toast.meta?.error)"
+                      />
+                    </template>
+                  </NvTooltip>
+                  <NvTooltip>
+                    <NvText>Dismiss notification</NvText>
+                    <template #reference>
+                      <Toast.CloseTrigger as-child
+                        ><NvButton
+                          icon-name="times"
+                          size="sm"
+                          aria-label="Dismiss notification"
+                      /></Toast.CloseTrigger>
+                    </template>
+                  </NvTooltip>
+                </NvGroup>
+              </NvGroup>
             </NvAlert>
           </Toast.Root>
         </template>
@@ -62,18 +91,33 @@ import {
   inject,
   onBeforeUnmount,
   onMounted,
+  reactive,
   ref,
   watch,
   type Ref,
 } from 'vue'
 import { Toast, Toaster, createToaster } from '@ark-ui/vue'
 import { useFloating, autoUpdate, flip, offset, shift } from '@floating-ui/vue'
-import { NvAlert, NvButton, NvText, tokens } from '@packages/ui'
+import {
+  NvAlert,
+  NvButton,
+  NvGroup,
+  NvStack,
+  NvText,
+  NvTooltip,
+  tokens,
+} from '@packages/ui'
 import { css } from '@/styled-system/css'
-import { box, hstack, vstack } from '@/styled-system/patterns'
+import { box } from '@/styled-system/patterns'
 import { hitboxClass } from '@/modules/vue-hitboxes'
 import { useSessionErrorsStore } from './store'
-import { getProviderName } from './provider-name'
+import {
+  describeSessionError,
+  formatSessionErrorForClipboard,
+  formatSessionErrorTime,
+} from './format'
+import { copyTextToClipboard } from '@/utils/text'
+import type { SessionError } from './store'
 const props = defineProps<{ anchor?: HTMLElement }>()
 const portal = inject<Ref<HTMLElement | undefined>>('router-overlay')
 const store = useSessionErrorsStore()
@@ -89,11 +133,12 @@ const toaster = createToaster({
 })
 
 const { x, y, strategy, isPositioned } = useFloating(anchor, floating, {
-  placement: 'top-start',
+  // Above the messenger, horizontally centered on it.
+  placement: 'top',
   strategy: 'fixed',
   middleware: [
     offset(tokens.spacing['3']),
-    flip({ fallbackPlacements: ['bottom-start'] }),
+    flip({ fallbackPlacements: ['bottom'] }),
     shift({ padding: tokens.spacing['3'] }),
   ],
   whileElementsMounted(reference, floating, update) {
@@ -121,23 +166,20 @@ const floatingStyles = computed(() => ({
   visibility: isPositioned.value ? ('visible' as const) : ('hidden' as const),
 }))
 const seen = new Set(store.entries.map((error) => error.id))
-const titles = {
-  connection: 'Connection error',
-  subscription: 'Subscription error',
-  other: 'Provider error',
-}
-const descriptions = {
-  connection: 'Could not connect. Check your connection and try again.',
-  subscription:
-    'Check your provider subscription, billing or available credits.',
-  other:
-    'The provider could not complete this operation. Check its settings and try again.',
-}
-const operations = {
-  speech: 'Speech',
-  'speech-recognition': 'Speech recognition',
-  translation: 'Translation',
-  provider: 'Provider',
+const copied = reactive(new Set<string>())
+const copiedTimers = new Map<string, ReturnType<typeof setTimeout>>()
+async function copy(toastId: string, error?: SessionError) {
+  if (!error) return
+  await copyTextToClipboard(formatSessionErrorForClipboard(error))
+  copied.add(toastId)
+  clearTimeout(copiedTimers.get(toastId))
+  copiedTimers.set(
+    toastId,
+    setTimeout(() => {
+      copied.delete(toastId)
+      copiedTimers.delete(toastId)
+    }, 2000),
+  )
 }
 watch(
   () => store.entries,
@@ -158,15 +200,16 @@ watch(
           activeToasts.delete(oldest.id)
         }
       }
-      const providerName = getProviderName(error)
+      const { title, source, message } = describeSessionError(error)
       toaster.create({
         id: `session-error-${error.id}`,
         type: 'error',
-        title: titles[error.category],
-        description: `${operations[error.operation]}${
-          providerName ? ` · ${providerName}` : ''
-        }: ${descriptions[error.category]}`,
-        duration: 8000,
+        title,
+        description: message,
+        meta: { source, createdAt: error.createdAt, error },
+        // Auto-dismiss temporarily disabled: errors stay until closed manually.
+        // zag-js feeds this to setTimeout, which treats Infinity as 0, so use its max delay (~24.8 days).
+        duration: 2 ** 31 - 1,
         onStatusChange({ status }) {
           if (status === 'visible')
             activeToasts.add(`session-error-${error.id}`)
@@ -194,6 +237,7 @@ onMounted(async () => {
 })
 onBeforeUnmount(() => {
   disposed = true
+  copiedTimers.forEach((timer) => clearTimeout(timer))
   toaster.remove()
 })
 </script>

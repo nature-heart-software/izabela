@@ -217,3 +217,22 @@ test('a reported provider failure becomes safe session history and clear retains
   setActivePinia(createPinia())
   assert.equal(load('./store.ts').useSessionErrorsStore().hasOccurred, false)
 })
+
+test('remove closes one session error and ignores unknown or invalid ids', async () => {
+  const f = fixture()
+  for (const code of ['ECONNRESET', 'ENOTFOUND', 'ETIMEDOUT'])
+    await f.report(Object.assign(Error('private'), { code }), 'speech')
+  const [first, second, third] = f.main.read().entries
+  const revision = f.store.revision
+  await f.main.remove(second.id)
+  assert.equal(
+    JSON.stringify(f.store.entries.map((entry) => entry.id)),
+    JSON.stringify([first.id, third.id]),
+  )
+  assert.equal(f.store.revision, revision + 1)
+  await f.main.remove('missing')
+  await f.main.remove({ id: first.id })
+  assert.equal(f.store.entries.length, 2)
+  assert.equal(f.store.revision, revision + 1)
+  assert.equal(f.store.hasOccurred, true)
+})

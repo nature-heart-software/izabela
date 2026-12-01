@@ -38,7 +38,12 @@ export type BridgeMethods<Modules> = {
 
 // Required function keys make additions/removals in main fail type checking here.
 export const bridgeContract: BridgeMethods<AppBridgeModules> = {
-  ElectronSessionErrors: { report: true, read: true, clear: true },
+  ElectronSessionErrors: {
+    report: true,
+    read: true,
+    clear: true,
+    remove: true,
+  },
   ElectronDialog: {
     showOpenDialog: true,
     showSaveDialog: true,

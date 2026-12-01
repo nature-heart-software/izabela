@@ -150,7 +150,18 @@ const imports: Record<string, any> = {
     useMessengerStateStore: () => ({ markForRestart: false }),
   },
   '@/consts.ts': { isGameOverlay: false },
+  '@/utils/text': { copyTextToClipboard: vi.fn(async () => {}) },
 }
+const route = Vue.reactive({ name: '' as string })
+imports['vue-router'].useRoute = () => route
+const loadFormat = () =>
+  loadTypescript(resolve('apps/app/src/features/session-errors/format.ts'), {
+    ...imports,
+    './provider-name': loadTypescript(
+      resolve('apps/app/src/features/session-errors/provider-name.ts'),
+      imports,
+    ),
+  })
 function compile(file: string): Vue.Component {
   const filename = resolve('apps/app/src', file)
   const script = compileScript(
@@ -173,6 +184,12 @@ function compile(file: string): Vue.Component {
           resolve('apps/app/src/features/session-errors/provider-name.ts'),
           imports,
         )
+      if (id === './format') return loadFormat()
+      if (id.endsWith('NvSessionErrorCard.vue'))
+        return {
+          __esModule: true,
+          default: compile('features/session-errors/NvSessionErrorCard.vue'),
+        }
       if (id.endsWith('NvErrorHistory.vue'))
         return {
           __esModule: true,
@@ -226,6 +243,7 @@ afterEach(() => {
   errors.entries = []
   errors.hasOccurred = false
   settings.debugMode = false
+  route.name = ''
 })
 function render(component: Vue.Component) {
   const wrapper = mount(component, {
@@ -276,12 +294,38 @@ it('shows new session errors as dismissible Ark toasts without stealing editor f
     document.querySelector('[data-scope="toast"][data-part="root"]'),
   ).not.toBeNull()
   expect(document.body.textContent).toContain('Connection error')
-  expect(document.body.textContent).toContain('Speech · Future Voice Plugin')
+  const description = document.querySelector(
+    '[data-scope="toast"][data-part="description"]',
+  )!
+  expect(
+    [...description.children].map((line) => line.textContent?.trim()),
+  ).toEqual([
+    'Speech · Future Voice Plugin',
+    'Could not connect. Check your connection and try again.',
+    new Date(errors.entries[0].createdAt).toLocaleTimeString(),
+  ])
+  expect(description.querySelector('time')?.getAttribute('datetime')).toBe(
+    errors.entries[0].createdAt,
+  )
   expect(document.body.textContent).not.toContain(futureEngineId)
   expect(document.body.textContent).not.toMatch(/PRIVATE_|Authorization/)
   expect(document.body.textContent).not.toContain('Future Recognition Plugin')
   expect(document.body.textContent).not.toContain('Future Translation Plugin')
   expect(document.activeElement).toBe(editor)
+  document
+    .querySelector<HTMLButtonElement>(
+      '[data-scope="toast"] [aria-label="Copy error"]',
+    )!
+    .click()
+  await flushPromises()
+  const copied =
+    imports['@/utils/text'].copyTextToClipboard.mock.calls.at(-1)[0]
+  expect(copied).toContain('Connection error')
+  expect(copied).toContain('Speech · Future Voice Plugin')
+  expect(copied).not.toMatch(/PRIVATE_|Authorization|@acme/)
+  expect(
+    document.querySelector('[data-scope="toast"] [aria-label="Copied"]'),
+  ).not.toBeNull()
   const dismiss = document.querySelector<HTMLButtonElement>(
     '[aria-label="Dismiss notification"]',
   )!
@@ -409,8 +453,7 @@ it('restores main-process session history on renderer reload without replaying t
   expect(patch).not.toHaveBeenCalled()
 })
 
-it('opens error history with safe categories and clears entries without removing the session action', async () => {
-  errors.hasOccurred = true
+it('lists session errors as safe cards in the errors dialog, newest first', async () => {
   const entries = [
     ...['speech', 'speech-recognition', 'translation', 'provider'].map(
       (operation, index) => ({
@@ -444,54 +487,124 @@ it('opens error history with safe categories and clears entries without removing
       errors.entries = []
     }),
   } as any
-  const wrapper = render(compile('features/session-errors/NvErrorHistory.vue'))
-  await wrapper.get('[aria-label="Error history"]').trigger('click')
-  await flushPromises()
-  expect(document.body.textContent).toContain('Subscription error')
-  expect(document.body.textContent).toContain('Translation')
-  const rows = [
-    ...document.querySelectorAll('[aria-label="Session errors"] li'),
-  ].map((row) => row.textContent)
-  expect(
-    rows.filter((row) => row?.includes('Future Translation Plugin')),
-  ).toHaveLength(1)
-  expect(
-    rows.filter((row) => row?.includes('Future Recognition Plugin')),
-  ).toHaveLength(1)
-  expect(
-    rows.filter((row) => row?.includes('Future Voice Plugin')),
-  ).toHaveLength(1)
+  const dialog = render(compile('teams/messenger/views/NvErrors.vue'))
+  const cards = () => [
+    ...document.querySelectorAll('[data-session-error-card]'),
+  ]
+  expect(cards()).toHaveLength(entries.length)
+  const rows = cards().map((card) => card.textContent)
+  // Newest first: the last reported entry renders on top.
+  expect(rows[0]).toContain('Provider error')
+  expect(rows.at(-1)).toContain('Speech · Future Voice Plugin')
   expect(rows.find((row) => row?.includes('Speech recognition'))).toContain(
     'Future Recognition Plugin',
   )
   expect(rows.find((row) => row?.includes('Translation ·'))).toContain(
     'Future Translation Plugin',
   )
-  expect(rows.find((row) => row?.includes('Speech ·'))).toContain(
-    'Future Voice Plugin',
+  expect(document.body.textContent).toContain(
+    'Check your provider subscription, billing or available credits.',
   )
   expect(document.body.textContent).not.toContain(futureEngineId)
   expect(document.body.textContent).not.toMatch(/unregistered-plugin|private/)
   const clear = [...document.querySelectorAll('button')].find((b) =>
     b.textContent?.includes('Clear errors'),
   )
-  expect(clear).toBeDefined()
   clear!.click()
   await flushPromises()
   expect(bridgeWindow.ElectronSessionErrors.clear).toHaveBeenCalledOnce()
+  expect(dialog.emitted('close')).toHaveLength(1)
+  expect(cards()).toHaveLength(0)
   expect(document.body.textContent).toContain('No errors in this session.')
-  expect(wrapper.find('[aria-label="Error history"]').exists()).toBe(true)
 })
-it('shows the session error-history action in the reload toolbar independently of developer mode', async () => {
+it('closes one error card at a time through main and copies a safe error summary', async () => {
+  errors.entries = [
+    {
+      id: '1',
+      category: 'connection',
+      operation: 'speech',
+      provider: futureEngineId,
+      createdAt: '2026-01-01T12:00:00Z',
+    },
+    {
+      id: '2',
+      category: 'subscription',
+      operation: 'translation',
+      provider: 'https://private.example/token',
+      createdAt: '2026-01-01T12:00:00Z',
+    },
+  ]
+  bridgeWindow.ElectronSessionErrors = {
+    remove: vi.fn(async (id: string) => {
+      errors.entries = errors.entries.filter((entry) => entry.id !== id)
+    }),
+  } as any
+  render(compile('teams/messenger/views/NvErrors.vue'))
+  const cards = () => [
+    ...document.querySelectorAll<HTMLElement>('[data-session-error-card]'),
+  ]
+  const connection = cards().find((card) =>
+    card.textContent?.includes('Connection error'),
+  )!
+  connection
+    .querySelector<HTMLButtonElement>('[aria-label="Copy error"]')!
+    .click()
+  await flushPromises()
+  const copied =
+    imports['@/utils/text'].copyTextToClipboard.mock.calls.at(-1)[0]
+  expect(copied).toContain('Connection error')
+  expect(copied).toContain('Speech · Future Voice Plugin')
+  expect(copied).toContain(
+    'Could not connect. Check your connection and try again.',
+  )
+  expect(copied).not.toContain(futureEngineId)
+  connection
+    .querySelector<HTMLButtonElement>('[aria-label="Close error"]')!
+    .click()
+  await flushPromises()
+  expect(bridgeWindow.ElectronSessionErrors.remove).toHaveBeenCalledWith('1')
+  expect(cards()).toHaveLength(1)
+  expect(cards()[0].textContent).toContain('Subscription error')
+  expect(document.body.textContent).not.toContain('private')
+})
+it('opens the errors dialog from the error-history action', async () => {
+  const navigateTo = vi.fn(async () => {})
+  const wrapper = mount(compile('features/session-errors/NvErrorHistory.vue'), {
+    attachTo: document.body,
+    global: {
+      provide: {
+        theme: ui.themes.get('dark'),
+        [ui.PORTAL_TARGET]: document.body,
+        messenger: { navigateTo, isViewShown: Vue.ref(false) },
+      },
+    },
+  })
+  wrappers.push(wrapper)
+  await wrapper.get('[aria-label="Error history"]').trigger('click')
+  expect(navigateTo).toHaveBeenCalledWith({ name: 'errors' })
+})
+it('shows the error-history action only while errors exist, independently of developer mode', async () => {
   bridgeWindow.ElectronMessengerWindow = { openDevTools: vi.fn() } as any
   const wrapper = render(
     compile('teams/messenger/components/NvMessengerHandleBar.vue'),
   )
   expect(wrapper.find('[aria-label="Error history"]').exists()).toBe(false)
+  errors.entries = [
+    {
+      id: '1',
+      category: 'other',
+      operation: 'speech',
+      createdAt: '2026-01-01T12:00:00Z',
+    },
+  ]
   errors.hasOccurred = true
   await Vue.nextTick()
   expect(wrapper.find('[aria-label="Error history"]').exists()).toBe(true)
   settings.debugMode = true
   await Vue.nextTick()
   expect(wrapper.find('[aria-label="Error history"]').exists()).toBe(true)
+  // Closing or clearing every error hides the action even though one occurred.
+  errors.entries = []
+  await Vue.nextTick()
+  expect(wrapper.find('[aria-label="Error history"]').exists()).toBe(false)
 })

@@ -199,14 +199,16 @@ let hasLeft = true
 let disposed = false
 const closePanel = () => {
   const wasOpen = popover.value.open
-  const isSettings = String(router.currentRoute.value.name).startsWith(
-    'settings',
-  )
-  const returnTarget = document.querySelector<HTMLElement>(
-    isSettings
-      ? '[data-v-step="settings-button"]'
-      : '[data-v-step="messages-button"]',
-  )
+  const routeName = String(router.currentRoute.value.name)
+  // The errors button disappears once every error is closed; fall back to Messages.
+  const returnTarget =
+    document.querySelector<HTMLElement>(
+      routeName.startsWith('settings')
+        ? '[data-v-step="settings-button"]'
+        : routeName === 'errors'
+          ? '[data-v-step="errors-button"]'
+          : '[data-v-step="messages-button"]',
+    ) || document.querySelector<HTMLElement>('[data-v-step="messages-button"]')
   navigationId++
   pendingNavigation = 0
   popover.value.setOpen(false)

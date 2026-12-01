@@ -196,7 +196,7 @@ test('preload exposes session error history without loading provider code', () =
   const fixture = preloadFixture()
   assert.deepEqual(
     Object.keys(fixture.exposed.get('ElectronSessionErrors') || {}).sort(),
-    ['clear', 'read', 'report'],
+    ['clear', 'read', 'remove', 'report'],
   )
 })
 

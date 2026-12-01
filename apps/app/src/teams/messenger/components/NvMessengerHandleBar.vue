@@ -7,7 +7,7 @@
   >
     <NvGroup :spacing="2" justify="between">
       <NvGroup :spacing="2" noWrap>
-        <NvErrorHistory v-if="sessionErrors.hasOccurred" />
+        <NvErrorHistory v-if="sessionErrors.entries.length" />
         <template v-if="settingsStore.debugMode">
           <NvTooltip>
             <NvText>Reload page</NvText>

@@ -91,6 +91,11 @@ const routes: Array<RouteRecordRaw> = [
       },
     ],
   },
+  {
+    name: 'errors',
+    path: '/errors',
+    component: () => import('@/teams/messenger/views/NvErrors.vue'),
+  },
 ]
 
 const router = createRouter({

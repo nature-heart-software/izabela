@@ -48,4 +48,11 @@ export default {
     const store = useSessionErrorsStore()
     store.$patch({ entries: [], revision: store.revision + 1 })
   },
+  remove(id: string) {
+    const store = useSessionErrorsStore()
+    if (typeof id !== 'string') return
+    const entries = store.entries.filter((entry) => entry.id !== id)
+    if (entries.length === store.entries.length) return
+    store.$patch({ entries, revision: store.revision + 1 })
+  },
 }
