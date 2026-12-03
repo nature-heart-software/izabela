@@ -45,7 +45,6 @@ export default {
     }
     store.$patch({
       entries: [...store.entries, entry],
-      hasOccurred: true,
       revision,
     })
   },
@@ -53,7 +52,6 @@ export default {
     const store = useSessionErrorsStore()
     return {
       entries: store.entries.map((entry) => ({ ...entry })),
-      hasOccurred: store.hasOccurred,
       revision: store.revision,
     }
   },

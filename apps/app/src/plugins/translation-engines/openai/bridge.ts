@@ -39,7 +39,7 @@ bridge.register([
 
           return response.choices[0].message.content?.trim() || text
         } catch (e) {
-          reportProviderError(e, 'translation', ENGINE_ID)
+          reportProviderError(e, 'translation', ENGINE_ID, { apiKey })
           return text
         }
       },

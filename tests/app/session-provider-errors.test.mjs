@@ -190,6 +190,83 @@ for (const provider of [
   })
 }
 
+for (const provider of ['openai', 'amazon-translation', 'microsoft-azure']) {
+  test(`${provider}: main-process translation removes its exact credentials from the provider message`, async () => {
+    const entries = []
+    const { ENGINE_ID } = loadTypescript(
+      source(`plugins/translation-engines/${provider}/shared.ts`),
+    )
+    const { reportProviderError } = loadTypescript(
+      source('features/session-errors/report.ts'),
+      {
+        './index': {
+          __esModule: true,
+          default: { report: (entry) => entries.push(entry) },
+          normalizeProviderId: (value) => value,
+        },
+      },
+    )
+    const echo = async () => {
+      throw Object.assign(
+        Error('Rejected k3y-123 for pool-xyz-7 in westeurope'),
+        { status: 401 },
+      )
+    }
+    let translate
+    loadTypescript(
+      source(`plugins/translation-engines/${provider}/bridge.ts`),
+      {
+        '@/features/session-errors/report': { reportProviderError },
+        '@packages/electron-bridger': {
+          bridge: {
+            register(list) {
+              translate = list[0][1]().translate
+            },
+          },
+        },
+        './shared.ts': { ENGINE_ID, electronModuleName: 'Provider' },
+        openai: class {
+          chat = { completions: { create: echo } }
+        },
+        '@aws-sdk/client-translate': {
+          TranslateClient: class {
+            send = echo
+            destroy() {}
+          },
+          TranslateTextCommand: class {},
+        },
+        '@aws-sdk/credential-providers': {
+          fromCognitoIdentityPool: () => async () => ({}),
+        },
+        '@azure-rest/ai-translation-text': {
+          __esModule: true,
+          default: () => ({ path: () => ({ post: echo }) }),
+          isUnexpected: () => false,
+        },
+      },
+      { console: { error() {} } },
+    )
+    await translate({
+      text: 'original text',
+      to: 'fr',
+      credentials: {
+        apiKey: 'k3y-123',
+        identityPoolId: 'pool-xyz-7',
+        region: 'westeurope',
+      },
+    })
+    assert.equal(entries.length, 1)
+    assert.equal(entries[0].provider, ENGINE_ID)
+    // Each bridge passes only the credentials it uses; regions are kept.
+    const expected = {
+      openai: 'Rejected [redacted] for pool-xyz-7 in westeurope',
+      'amazon-translation': 'Rejected k3y-123 for [redacted] in westeurope',
+      'microsoft-azure': 'Rejected [redacted] for pool-xyz-7 in westeurope',
+    }
+    assert.equal(entries[0].message, expected[provider])
+  })
+}
+
 test('query failures are titled by the operation and engine their query names', () => {
   const errors = []
   const { sessionQueryOptions } = loadTypescript(

@@ -41,7 +41,10 @@ bridge.register([
           const translations = translateResponse.body.value
           return translations[0]?.translations[0]?.text
         } catch (e) {
-          reportProviderError(e, 'translation', ENGINE_ID)
+          reportProviderError(e, 'translation', ENGINE_ID, {
+            apiKey: key,
+            region,
+          })
           return text
         }
       },

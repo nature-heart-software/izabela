@@ -1,5 +1,6 @@
 import sessionErrors, { normalizeProviderId } from './index'
 import type { ErrorCategory, ErrorOperation } from './store'
+import { getReportSecrets, scrubSecrets } from './secrets'
 
 const connectionCodes = new Set([
   'ECONNRESET',
@@ -58,8 +59,14 @@ export function sanitizeErrorMessage(text: string) {
     : sanitized
 }
 
-/** The provider's own explanation, read from known response shapes only (never headers or request data). */
-export function getProviderErrorMessage(error: unknown): string | undefined {
+/**
+ * The provider's own explanation, read from known response shapes only (never
+ * headers or request data). Exact `secrets` are removed before pattern redaction.
+ */
+export function getProviderErrorMessage(
+  error: unknown,
+  secrets: string[] = [],
+): string | undefined {
   const visited = new Set<unknown>()
   function read(value: any, depth = 0): string | undefined {
     if (typeof value === 'string')
@@ -86,7 +93,9 @@ export function getProviderErrorMessage(error: unknown): string | undefined {
     return undefined
   }
   const message = read(error)
-  return message ? sanitizeErrorMessage(message) || undefined : undefined
+  return message
+    ? sanitizeErrorMessage(scrubSecrets(message, secrets)) || undefined
+    : undefined
 }
 
 /** Only inspect known metadata; never serialize an SDK error or request into UI state. */
@@ -139,19 +148,28 @@ export function classifyProviderError(
   return classify(error)
 }
 
-/** Keep only a sanitized provider message; request bodies, headers and credentials never cross IPC. */
+/**
+ * Keep only a sanitized provider message; request bodies, headers and credentials never cross IPC.
+ * The failing engine's registered credentials, shared ones and any `credentials` the caller
+ * passes (main-process bridges, which have no engine registry) are removed exactly.
+ */
 export function reportProviderError(
   error: unknown,
   operation: ErrorOperation,
   provider?: string,
+  credentials?: unknown,
 ) {
   const category = classifyProviderError(error)
   if (!category) return
+  const providerId = normalizeProviderId(provider)
   const entry = {
     category,
     operation,
-    provider: normalizeProviderId(provider),
-    message: getProviderErrorMessage(error),
+    provider: providerId,
+    message: getProviderErrorMessage(
+      error,
+      getReportSecrets(providerId, credentials),
+    ),
   }
   if (typeof window !== 'undefined') {
     void Promise.resolve(window.ElectronSessionErrors.report(entry)).catch(

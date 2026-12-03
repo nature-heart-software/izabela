@@ -41,7 +41,10 @@ bridge.register([
           const response = await client.send(command)
           return response.TranslatedText
         } catch (e) {
-          reportProviderError(e, 'translation', ENGINE_ID)
+          reportProviderError(e, 'translation', ENGINE_ID, {
+            identityPoolId,
+            region,
+          })
           console.error('Amazon Translate failed', e)
           return text
         } finally {

@@ -1,6 +1,7 @@
 import type { ErrorOperation } from './store'
 
-export interface SessionErrorQueryMeta {
+// A type alias (not an interface) so it satisfies vue-query's Record-based QueryMeta.
+export type SessionErrorQueryMeta = {
   sessionError: { operation: ErrorOperation; provider: string }
 }
 

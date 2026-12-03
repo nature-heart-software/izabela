@@ -44,7 +44,6 @@ const futureEngineId = '@acme/voice-v2'
 const wrappers: VueWrapper[] = []
 const errors = Vue.reactive({
   entries: [] as any[],
-  hasOccurred: false,
   revision: 0,
   $patch(value: object) {
     Object.assign(this, value)
@@ -75,7 +74,6 @@ const bridgeWindow = window as unknown as Window & {
   ElectronSessionErrors: {
     read?: () => Promise<{
       entries: typeof errors.entries
-      hasOccurred: boolean
       revision: number
     }>
     clear?: () => Promise<void>
@@ -241,7 +239,6 @@ afterEach(() => {
   wrappers.splice(0).forEach((w) => w.unmount())
   document.body.innerHTML = ''
   errors.entries = []
-  errors.hasOccurred = false
   settings.debugMode = false
   route.name = ''
 })
@@ -260,7 +257,7 @@ function render(component: Vue.Component) {
 }
 it('shows new session errors as dismissible Ark toasts without stealing editor focus or deleting history', async () => {
   bridgeWindow.ElectronSessionErrors = {
-    read: vi.fn(async () => ({ entries: [], hasOccurred: false, revision: 0 })),
+    read: vi.fn(async () => ({ entries: [], revision: 0 })),
   } as any
   const portal = document.createElement('div')
   document.body.append(portal)
@@ -343,7 +340,7 @@ it('shows new session errors as dismissible Ark toasts without stealing editor f
 })
 it('shows the newest error even when three notifications are already visible and retains every history entry', async () => {
   bridgeWindow.ElectronSessionErrors = {
-    read: vi.fn(async () => ({ entries: [], hasOccurred: false, revision: 0 })),
+    read: vi.fn(async () => ({ entries: [], revision: 0 })),
   } as any
   const portal = document.createElement('div')
   document.body.append(portal)
@@ -387,7 +384,7 @@ it('shows the newest error even when three notifications are already visible and
 
 it('tracks a moving anchor only while toast surfaces are active', async () => {
   bridgeWindow.ElectronSessionErrors = {
-    read: vi.fn(async () => ({ entries: [], hasOccurred: false, revision: 0 })),
+    read: vi.fn(async () => ({ entries: [], revision: 0 })),
   } as any
   const portal = document.createElement('div')
   const anchor = document.createElement('div')
@@ -432,7 +429,6 @@ it('restores main-process session history on renderer reload without replaying t
   bridgeWindow.ElectronSessionErrors = {
     read: vi.fn(async () => ({
       entries: [entry],
-      hasOccurred: true,
       revision: 12,
     })),
   } as any
@@ -453,7 +449,6 @@ it('restores main-process session history on renderer reload without replaying t
   wrappers.push(wrapper)
   await flushPromises()
   expect(errors.entries).toEqual([entry])
-  expect(errors.hasOccurred).toBe(true)
   expect(
     document.querySelector('[data-scope="toast"][data-part="root"]'),
   ).toBeNull()
@@ -607,13 +602,12 @@ it('shows the error-history action only while errors exist, independently of dev
       createdAt: '2026-01-01T12:00:00Z',
     },
   ]
-  errors.hasOccurred = true
   await Vue.nextTick()
   expect(wrapper.find('[aria-label="Error history"]').exists()).toBe(true)
   settings.debugMode = true
   await Vue.nextTick()
   expect(wrapper.find('[aria-label="Error history"]').exists()).toBe(true)
-  // Closing or clearing every error hides the action even though one occurred.
+  // Closing or clearing every error hides the action.
   errors.entries = []
   await Vue.nextTick()
   expect(wrapper.find('[aria-label="Error history"]').exists()).toBe(false)

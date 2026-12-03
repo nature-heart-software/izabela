@@ -3,6 +3,7 @@ import { io } from 'socket.io-client'
 import { useSettingsStore } from '@/features/settings/store'
 import { decrypt } from '@/utils/security'
 import { useSpeechStore } from '@/features/speech/store'
+import { registerSharedSecrets } from '../features/session-errors/secrets'
 
 export const socket = io(
   `ws://localhost:${import.meta.env.VITE_SERVER_WS_PORT}`,
@@ -18,6 +19,12 @@ export const localAxiosApi = axios.create({
 })
 
 export const remoteAxiosApi = axios.create({})
+
+// The universal API key is sent as a bearer token; keep it out of session errors.
+registerSharedSecrets(() => {
+  const { universalApiKey } = useSettingsStore()
+  return universalApiKey ? decrypt(universalApiKey) : undefined
+})
 
 export const api = (type?: 'remote' | 'local') => {
   const settingsStore = useSettingsStore()

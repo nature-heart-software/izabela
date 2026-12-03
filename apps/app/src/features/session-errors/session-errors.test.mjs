@@ -201,7 +201,7 @@ test('registered opaque plugin IDs survive reporting IPC and main history into o
   )
 })
 
-test('a reported provider failure becomes safe session history and clear retains session occurrence', async () => {
+test('a reported provider failure becomes safe session history and clear empties it', async () => {
   const f = fixture()
   await f.report(
     Object.assign(Error('socket hang up'), {
@@ -215,7 +215,6 @@ test('a reported provider failure becomes safe session history and clear retains
   assert.equal(state.entries.length, 1)
   assert.equal(state.entries[0].category, 'connection')
   assert.equal(state.entries[0].operation, 'speech')
-  assert.equal(state.hasOccurred, true)
   assert.equal(state.entries[0].message, 'socket hang up')
   assert.doesNotMatch(
     JSON.stringify(state),
@@ -223,9 +222,6 @@ test('a reported provider failure becomes safe session history and clear retains
   )
   await f.main.clear()
   assert.equal(f.store.entries.length, 0)
-  assert.equal(f.store.hasOccurred, true)
-  setActivePinia(createPinia())
-  assert.equal(load('./store.ts').useSessionErrorsStore().hasOccurred, false)
 })
 
 test('remove closes one session error and ignores unknown or invalid ids', async () => {
@@ -244,7 +240,6 @@ test('remove closes one session error and ignores unknown or invalid ids', async
   await f.main.remove({ id: first.id })
   assert.equal(f.store.entries.length, 2)
   assert.equal(f.store.revision, revision + 1)
-  assert.equal(f.store.hasOccurred, true)
 })
 
 test('keeps the provider message from API response bodies and ignores generic transport text', async () => {
@@ -375,4 +370,116 @@ test('classifies local API server failures from the forwarded code and provider 
     assert.equal(f.store.entries[0].category, category, JSON.stringify(data))
     assert.equal(f.store.entries[0].message, data.error)
   }
+})
+
+function credentialFixture() {
+  const f = fixture()
+  const secrets = load('./secrets.ts')
+  const secretsMock = { '../../features/session-errors/secrets': secrets }
+  const managerMocks = {
+    '@/modules/engine-manager': load(
+      '../../modules/engine-manager/index.ts',
+      secretsMock,
+    ),
+    '@/features/dictionary/store': {
+      useDictionaryStore: () => ({ translateText: (text) => text }),
+    },
+  }
+  const managers = Object.fromEntries(
+    ['speech', 'speech-recognition', 'translation'].map((operation) => [
+      operation,
+      load(`../../modules/${operation}-engine-manager/index.ts`, managerMocks)
+        .default,
+    ]),
+  )
+  const register = (operation, id, credentials) => {
+    const engine = { id, name: id, getCredentials: () => credentials }
+    if (operation === 'speech') managers.speech.registerEngine(engine)
+    else managers[operation].registerEngine(id, engine)
+  }
+  const report = load('./report.ts', {
+    './index': { __esModule: true, ...f.mainModule },
+    './secrets': secrets,
+  }).reportProviderError
+  return { ...f, secrets, register, report }
+}
+
+test("removes the failing engine's exact credentials from speech, translation and recognition messages while keeping regions", () => {
+  const f = credentialFixture()
+  const cases = [
+    [
+      'speech',
+      'aptts',
+      { identityPoolId: 'pool-xyz-42', region: 'eu-west-3' },
+      'Identity pool pool-xyz-42 was not found in eu-west-3',
+      'Identity pool [redacted] was not found in eu-west-3',
+    ],
+    [
+      'speech',
+      'gctts',
+      { identityPoolId: 'pool-xyz-43', region: 'eu-west-3' },
+      'Rejected identityPoolId "pool-xyz-43" (eu-west-3): not a valid pool',
+      'Rejected identityPoolId "[redacted]" (eu-west-3): not a valid pool',
+    ],
+    [
+      'translation',
+      'microsoft-azure-translation',
+      { apiKey: 'tr4nsl8-k3y', region: 'westeurope' },
+      'The subscription tr4nsl8-k3y is not valid for westeurope.',
+      'The subscription [redacted] is not valid for westeurope.',
+    ],
+    [
+      'speech-recognition',
+      'microsoft-azure-speech-recognition',
+      { apiKey: 'r3c0g-k3y', region: 'eastus', language: 'en-US' },
+      'Key r3c0g-k3y cannot be used in eastus for en-US',
+      'Key [redacted] cannot be used in eastus for en-US',
+    ],
+  ]
+  for (const [operation, id, credentials] of cases)
+    f.register(operation, id, credentials)
+  for (const [operation, id, , message, expected] of cases) {
+    f.report({ status: 401, message }, operation, id)
+    assert.equal(f.store.entries.at(-1).message, expected, operation)
+  }
+})
+
+test('scrubs credentials the caller passes and shared bearer keys, longest first, ignoring short values', () => {
+  const f = credentialFixture()
+  f.register('translation', 'openai-translation', { apiKey: 'other-engine' })
+  const unregister = f.secrets.registerSharedSecrets(() => 'univ-key-1')
+  f.report(
+    Error(
+      'pool-xyz-9 and pool-xyz-9-long, region eu-west-1, id abc, univ-key-1',
+    ),
+    'translation',
+    'amazon-translate-translation',
+    {
+      identityPoolId: 'pool-xyz-9',
+      secret: 'pool-xyz-9-long',
+      id: 'abc',
+      region: 'eu-west-1',
+    },
+  )
+  assert.equal(
+    f.store.entries.at(-1).message,
+    '[redacted] and [redacted], region eu-west-1, id abc, [redacted]',
+  )
+  // Another engine's credentials only apply when the failing engine is unknown.
+  f.report(Error('other-engine failed'), 'translation', 'custom-translation')
+  assert.equal(f.store.entries.at(-1).message, 'other-engine failed')
+  f.report(Error('other-engine failed'), 'provider')
+  assert.equal(f.store.entries.at(-1).message, '[redacted] failed')
+  unregister()
+  f.report(Error('univ-key-1 rejected'), 'provider')
+  assert.equal(f.store.entries.at(-1).message, 'univ-key-1 rejected')
+})
+
+test('credential readers that throw do not prevent reporting', () => {
+  const f = credentialFixture()
+  f.secrets.registerEngineSecrets('broken', () => {
+    throw Error('store not ready')
+  })
+  f.report(Error('Provider explanation'), 'speech', 'broken')
+  assert.equal(f.store.entries.at(-1).message, 'Provider explanation')
 })

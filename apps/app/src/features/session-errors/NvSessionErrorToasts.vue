@@ -234,7 +234,6 @@ onMounted(async () => {
   if (snapshot.revision >= store.revision) {
     // Hydration is local: $patch is a shared IPC write and could roll main back.
     store.entries = snapshot.entries
-    store.hasOccurred = snapshot.hasOccurred
     store.revision = snapshot.revision
   }
 })

@@ -17,7 +17,6 @@ export interface SessionError {
 export const useSessionErrorsStore = defineStore('session-errors', {
   state: () => ({
     entries: [] as SessionError[],
-    hasOccurred: false,
     revision: 0,
   }),
   electron: { shared: true, persisted: false },

@@ -7,6 +7,7 @@ function loadServices(
   hasUniversalApiCredentials = true,
   status = 200,
   body = 'audio',
+  secrets = {},
 ) {
   const calls = []
   const services = loadTypescript(
@@ -24,6 +25,7 @@ function loadServices(
         useSpeechStore: () => ({ hasUniversalApiCredentials }),
       },
       '@/utils/security': { decrypt: () => 'test-key' },
+      ...secrets,
     },
     {
       Headers,
@@ -103,4 +105,15 @@ test('local requests and the no-membership fallback never send a region override
     assert.equal(calls[0].url.origin, 'http://localhost:7070')
     assert.equal(calls[0].url.search, '')
   }
+})
+
+test('the universal API key sent as a bearer token is registered for session error scrubbing', () => {
+  const sources = []
+  loadServices(true, 200, 'audio', {
+    '../features/session-errors/secrets': {
+      registerSharedSecrets: (source) => sources.push(source),
+    },
+  })
+  assert.equal(sources.length, 1)
+  assert.equal(sources[0](), 'test-key')
 })
