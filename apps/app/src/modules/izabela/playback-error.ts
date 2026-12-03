@@ -2,7 +2,7 @@
 const MEDIA_ERR_ABORTED = 1
 const MEDIA_ERR_NETWORK = 2
 const MEDIA_ERR_DECODE = 3
-const MEDIA_ERR_SRC_NOT_SUPPORTED = 4
+export const MEDIA_ERR_SRC_NOT_SUPPORTED = 4
 
 const messages: Record<number, string> = {
   [MEDIA_ERR_NETWORK]:

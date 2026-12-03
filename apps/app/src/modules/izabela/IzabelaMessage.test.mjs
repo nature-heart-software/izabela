@@ -51,6 +51,44 @@ function fixture(options = {}) {
       audios.push(this)
     }
   }
+  const mediaSources = []
+  class SourceBuffer extends EventEmitter {
+    updating = false
+    appended = []
+    addEventListener(name, listener, opts) {
+      if (opts?.once) this.once(name, listener)
+      else this.on(name, listener)
+    }
+    appendBuffer(chunk) {
+      this.appended.push(chunk)
+      this.updating = true
+      setTimeout(() => {
+        this.updating = false
+        this.emit('updateend')
+      })
+    }
+  }
+  class MediaSource extends EventEmitter {
+    readyState = 'open'
+    endings = 0
+    addEventListener(...args) {
+      this.on(...args)
+    }
+    addSourceBuffer() {
+      this.sourceBuffer = new SourceBuffer()
+      return this.sourceBuffer
+    }
+    endOfStream() {
+      if (this.readyState !== 'open' || options.endOfStreamError)
+        throw options.endOfStreamError || Error('InvalidStateError')
+      this.endings++
+      this.readyState = 'ended'
+    }
+    constructor() {
+      super()
+      mediaSources.push(this)
+    }
+  }
   const deferred = () => {
     let resolve, reject
     const promise = new Promise((a, b) => {
@@ -90,6 +128,7 @@ function fixture(options = {}) {
     },
     {
       Audio,
+      MediaSource,
       document: { createElement: () => new Audio() },
       window: {
         ElectronFilesystem: {
@@ -132,6 +171,7 @@ function fixture(options = {}) {
     events,
     playing,
     urls,
+    mediaSources,
   }
 }
 
@@ -565,8 +605,12 @@ test('an audio error without a MediaError keeps reporting the event', async () =
   assert.equal(f.reportedErrors[0][0], event)
 })
 
-for (const status of [404, 500])
-  test(`external audio URL returning HTTP ${status} is reported by status without the URL`, async () => {
+for (const [status, category] of [
+  [402, 'subscription'],
+  [404, 'other'],
+  [500, 'other'],
+])
+  test(`external audio URL returning HTTP ${status} is reported by status (${category}) without the URL`, async () => {
     const pipeline = realReport()
     const requested = []
     const f = fixture({
@@ -590,8 +634,139 @@ for (const status of [404, 500])
       pipeline.entries[0].message,
       `The audio URL returned HTTP ${status}.`,
     )
+    assert.equal(pipeline.entries[0].category, category)
+    assert.equal(f.reportedErrors[0][0].status, status)
     assert.doesNotMatch(
       JSON.stringify(pipeline.entries),
       /SECRETKEY123|audio\.example\.com|api_key/,
     )
   })
+
+// Streams `chunks` as audio/mpeg (MediaSource path); `close()` ends the body.
+function streamingAudio() {
+  let controller
+  const body = new ReadableStream({
+    start(c) {
+      controller = c
+    },
+  })
+  return {
+    response: new Response(body, {
+      status: 200,
+      headers: { 'Content-Type': 'audio/mpeg' },
+    }),
+    push: (bytes) => controller.enqueue(new Uint8Array(bytes)),
+    close: () => controller.close(),
+  }
+}
+
+async function streamingFixture(options = {}) {
+  const pipeline = realReport()
+  const f = fixture({ ...options, report: pipeline.report })
+  const stream = streamingAudio()
+  f.supply(stream.response)
+  await flush()
+  await f.message.isReady()
+  const source = f.mediaSources.at(-1)
+  source.emit('sourceopen')
+  stream.push([1, 2, 3])
+  await flush()
+  return { f, pipeline, stream, source, buffer: source.sourceBuffer }
+}
+
+test('a streamed body that completes ends the MediaSource once', async () => {
+  const { f, stream, source, buffer } = await streamingFixture()
+  assert.equal(buffer.appended.length, 1)
+  stream.close()
+  await flush()
+  assert.equal(source.endings, 1)
+  assert.equal(f.reportedErrors.length, 0)
+})
+
+test('a SourceBuffer error without a MediaError is reported as unplayable audio', async () => {
+  const { f, pipeline, buffer } = await streamingFixture()
+  buffer.emit('error', { type: 'error' })
+  assert.deepEqual(f.events, ['error'])
+  assert.equal(pipeline.entries.length, 1)
+  assert.equal(pipeline.entries[0].category, 'other')
+  assert.equal(
+    pipeline.entries[0].message,
+    "The provider returned audio that can't be played.",
+  )
+})
+
+test("a SourceBuffer error uses its element's MediaError and the element's own error does not report twice", async () => {
+  for (const order of ['buffer-first', 'element-first']) {
+    const { f, pipeline, buffer } = await streamingFixture()
+    Object.assign(f.audios[0], {
+      currentSrc: secretUrl,
+      error: { code: 3, message: chromiumMessages[3] },
+    })
+    const emitters = [
+      () => buffer.emit('error', { type: 'error' }),
+      () => f.audios[0].emit('error', { type: 'error' }),
+    ]
+    if (order === 'element-first') emitters.reverse()
+    for (const emit of emitters) emit()
+    assert.equal(f.reportedErrors.length, 1, order)
+    assert.equal(pipeline.entries.length, 1, order)
+    assert.equal(
+      pipeline.entries[0].message,
+      'The audio could not be decoded. The provider may have returned damaged audio.',
+    )
+    assert.deepEqual(f.events, ['error'])
+    assert.doesNotMatch(
+      JSON.stringify(pipeline.entries),
+      /PipelineStatus|SECRETKEY123|blob:/,
+    )
+  }
+})
+
+test("an output device SourceBuffer error reports that output element's MediaError", async () => {
+  const pipeline = realReport()
+  const f = fixture({ outputs: ['headset'], report: pipeline.report })
+  f.supply(streamingAudio().response)
+  await flush()
+  await f.message.isReady()
+  // Output elements get their source first, the default element last.
+  f.mediaSources[0].emit('sourceopen')
+  await flush()
+  f.audios[1].error = { code: 2, message: chromiumMessages[2] }
+  f.mediaSources[0].sourceBuffer.emit('error', { type: 'error' })
+  assert.equal(pipeline.entries.length, 1)
+  assert.equal(pipeline.entries[0].category, 'connection')
+})
+
+test('endOfStream failing in the deferred updateend listener is reported once', async () => {
+  const failure = Object.assign(Error('endOfStream failed'), {
+    name: 'InvalidStateError',
+  })
+  const { f, stream, buffer } = await streamingFixture({
+    endOfStreamError: failure,
+  })
+  // The body ends while the SourceBuffer is still updating.
+  buffer.updating = true
+  stream.close()
+  await flush()
+  assert.equal(f.reportedErrors.length, 0)
+  buffer.updating = false
+  assert.doesNotThrow(() => buffer.emit('updateend'))
+  assert.equal(f.reportedErrors.length, 1)
+  assert.equal(f.reportedErrors[0][0], failure)
+  await flush()
+  assert.equal(f.reportedErrors.length, 1)
+  assert.deepEqual(f.events, ['error'])
+})
+
+test('a message finished before the deferred updateend never ends the stream or reports', async () => {
+  const { f, stream, source, buffer } = await streamingFixture()
+  buffer.updating = true
+  stream.close()
+  await flush()
+  f.message.cancel()
+  buffer.updating = false
+  buffer.emit('updateend')
+  await flush()
+  assert.equal(source.endings, 0)
+  assert.equal(f.reportedErrors.length, 0)
+})
