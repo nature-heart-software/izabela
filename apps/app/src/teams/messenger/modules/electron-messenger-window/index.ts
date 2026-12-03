@@ -40,7 +40,10 @@ export const ElectronMessengerWindow = () => {
   const user32Api = {
     SetForegroundWindow: user32.func('bool SetForegroundWindow(void* hWnd)'),
     GetForegroundWindow: user32.func('void* GetForegroundWindow()'),
+    GetAsyncKeyState: user32.func('short GetAsyncKeyState(int vKey)'),
   }
+  const VK_MENU = 0x12
+  const isAltDown = () => (user32Api.GetAsyncKeyState(VK_MENU) & 0x8000) !== 0
 
   const getWindow = () =>
     registeredWindow ||
@@ -73,6 +76,25 @@ export const ElectronMessengerWindow = () => {
     }
   }
 
+  // forcefocus unlocks SetForegroundWindow by simulating an Alt press, which it
+  // skips while Alt is already down. A shortcut using Alt or AltGr that is still
+  // held would leave the messenger shown without keyboard focus, so wait for
+  // Alt to be released first.
+  const ALT_RELEASE_POLL_MS = 16
+  const ALT_RELEASE_TIMEOUT_MS = 5000
+  const ensureNativeFocusAfterAltRelease = (waitedMs = 0) => {
+    if (!isFocused) return
+    if (isAltDown() && waitedMs < ALT_RELEASE_TIMEOUT_MS) {
+      setTimeout(
+        () =>
+          ensureNativeFocusAfterAltRelease(waitedMs + ALT_RELEASE_POLL_MS),
+        ALT_RELEASE_POLL_MS,
+      )
+      return
+    }
+    ensureNativeFocus()
+  }
+
   const focus = (context: 'mouse' | 'keyboard', native = false) =>
     new Promise((_, reject) => {
       const foregroundWindowPid = WinControl?.getForeground()?.getPid()
@@ -92,7 +114,7 @@ export const ElectronMessengerWindow = () => {
               // it has a chance to close the window right away and sometimes
               // can cause softlock of the system in rare occasions
               // so we need to time it out as late as possible.
-              setTimeout(ensureNativeFocus, 200)
+              setTimeout(ensureNativeFocusAfterAltRelease, 200)
             })
           }
           foregroundWindow = user32Api.GetForegroundWindow()
