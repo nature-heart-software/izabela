@@ -86,8 +86,7 @@ export const ElectronMessengerWindow = () => {
     if (!isFocused) return
     if (isAltDown() && waitedMs < ALT_RELEASE_TIMEOUT_MS) {
       setTimeout(
-        () =>
-          ensureNativeFocusAfterAltRelease(waitedMs + ALT_RELEASE_POLL_MS),
+        () => ensureNativeFocusAfterAltRelease(waitedMs + ALT_RELEASE_POLL_MS),
         ALT_RELEASE_POLL_MS,
       )
       return
