@@ -510,7 +510,7 @@ it('picks the toast corner away from the messenger and keeps a visible stack tog
       right: messengerLeft + 400,
       top: 500,
       bottom: 700,
-    } as DOMRect)
+    }) as DOMRect
   document.body.append(portal, messenger)
   const wrapper = mount(
     compile('features/session-errors/NvSessionErrorToasts.vue'),
@@ -596,7 +596,7 @@ it('moves a visible stack away from a messenger or panel that reaches it, keepin
   })
   // jsdom's window is 1024x768 with no taskbar: the toasts use the bottom edge.
   const place = (left: number, top: number, width: number, height: number) =>
-    ({ left, top, right: left + width, bottom: top + height } as DOMRect)
+    ({ left, top, right: left + width, bottom: top + height }) as DOMRect
   const rects = vi
     .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
     .mockImplementation(function (this: HTMLElement) {

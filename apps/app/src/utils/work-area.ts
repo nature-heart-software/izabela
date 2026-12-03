@@ -65,10 +65,7 @@ export function getWorkAreaInsets(source: WorkAreaSource): WorkAreaInsets {
 }
 
 export type ToastCorner =
-  | 'top-start'
-  | 'top-end'
-  | 'bottom-start'
-  | 'bottom-end'
+  'top-start' | 'top-end' | 'bottom-start' | 'bottom-end'
 
 export interface CornerRect {
   left: number
@@ -92,7 +89,7 @@ export function getToastCorner(
   const edges = (['bottom', 'top', 'right', 'left'] as const).filter(
     (edge) => insets[edge] > 0,
   )
-  const edge = edges.reduce<typeof edges[number]>(
+  const edge = edges.reduce<(typeof edges)[number]>(
     (widest, next) => (insets[next] > insets[widest] ? next : widest),
     edges[0] ?? 'bottom',
   )
