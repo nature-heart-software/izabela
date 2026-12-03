@@ -63,7 +63,10 @@ function fixture(options = {}) {
     fileURLToPath(new URL('./IzabelaMessage.ts', import.meta.url)),
     {
       '@/features/session-errors/report': {
-        reportProviderError: (...args) => reportedErrors.push(args),
+        reportProviderError: (...args) => {
+          reportedErrors.push(args)
+          options.report?.(...args)
+        },
       },
       '@/modules/speech-engine-manager': {
         getEngineById: () => ({
@@ -107,14 +110,15 @@ function fixture(options = {}) {
         },
         revokeObjectURL: (url) => urls.delete(url),
       },
+      fetch: options.fetch,
       console: { error() {} },
     },
   ).default
   const message = create({
     id: 'test',
-    engine: 'fixture',
+    engine: options.engine || 'fixture',
     excludeFromHistory: true,
-    payload: {},
+    payload: options.payload || {},
     disableAutoplay: options.disableAutoplay,
   })
   message.on('ended', () => events.push('ended'))
@@ -436,3 +440,158 @@ test('500 completed messages do not retain blob URLs', async () => {
     assert.equal(f.urls.size, 0, 'URL leak at message ' + index)
   }
 })
+
+// The real reporting pipeline (classification, scrubbing, sanitizing), storing entries locally.
+function realReport() {
+  const entries = []
+  const { reportProviderError } = loadTypescript(
+    fileURLToPath(
+      new URL('../../features/session-errors/report.ts', import.meta.url),
+    ),
+    {
+      './index': {
+        __esModule: true,
+        default: { report: (entry) => entries.push(entry) },
+        normalizeProviderId: (value) => value,
+      },
+    },
+  )
+  return { entries, report: reportProviderError }
+}
+
+const secretUrl = 'https://audio.example.com/clip.mp3?api_key=SECRETKEY123'
+const chromiumMessages = {
+  2: 'PipelineStatus::CHUNK_DEMUXER_ERROR_EOS_STATUS_NETWORK_ERROR',
+  3: 'PipelineStatus::CHUNK_DEMUXER_ERROR_EOS_STATUS_DECODE_ERROR',
+  4: 'PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN: FFmpegDemuxer: open context failed',
+}
+const playbackCases = [
+  [
+    2,
+    'fixture',
+    'connection',
+    'The audio stopped downloading. Check your connection and try again.',
+  ],
+  [
+    3,
+    'fixture',
+    'other',
+    'The audio could not be decoded. The provider may have returned damaged audio.',
+  ],
+  [4, 'fixture', 'other', "The provider returned audio that can't be played."],
+  [
+    2,
+    'external-audio',
+    'connection',
+    'The audio stopped downloading. Check your connection and try again.',
+  ],
+  [4, 'external-audio', 'other', 'The audio file could not be played.'],
+]
+const audioResponse = () =>
+  new Response(new Blob(['audio']), {
+    status: 200,
+    headers: { 'Content-Type': 'audio/wav' },
+  })
+
+for (const [code, engine, category, text] of playbackCases)
+  test(`${engine} MediaError code ${code} is reported as "${text}"`, async () => {
+    const pipeline = realReport()
+    const external = engine === 'external-audio'
+    const f = fixture({
+      engine,
+      report: pipeline.report,
+      payload: external ? { url: secretUrl } : {},
+      fetch: external ? async () => audioResponse() : undefined,
+    })
+    if (!external) f.supply(new Blob(['audio']))
+    await flush()
+    await f.message.isReady()
+    Object.assign(f.audios[0], {
+      currentSrc: secretUrl,
+      error: { code, message: chromiumMessages[code] },
+    })
+    f.audios[0].emit('error', { type: 'error' })
+    assert.deepEqual(f.events, ['error'])
+    assert.equal(f.reportedErrors.length, 1)
+    assert.equal(pipeline.entries.length, 1)
+    assert.equal(pipeline.entries[0].category, category)
+    assert.equal(pipeline.entries[0].message, text)
+    assert.equal(pipeline.entries[0].operation, 'speech')
+    assert.equal(pipeline.entries[0].provider, engine)
+    for (const value of [
+      JSON.stringify(pipeline.entries),
+      JSON.stringify(f.reportedErrors[0][0]),
+      String(f.reportedErrors[0][0].message),
+    ]) {
+      assert.doesNotMatch(value, /PipelineStatus|DEMUXER|FFmpeg|Format error/)
+      assert.doesNotMatch(value, /SECRETKEY123|audio\.example\.com|blob:/)
+    }
+  })
+
+test('an aborted MediaError (code 1) finishes the message without a session error', async () => {
+  const pipeline = realReport()
+  const f = fixture({ report: pipeline.report })
+  f.supply(new Blob(['audio']))
+  await flush()
+  await f.message.isReady()
+  f.audios[0].error = { code: 1, message: 'MEDIA_ELEMENT_ERROR: Aborted' }
+  f.audios[0].emit('error', { type: 'error' })
+  assert.deepEqual(f.events, ['error'])
+  assert.equal(pipeline.entries.length, 0)
+})
+
+test('an output device element reports its own MediaError', async () => {
+  const pipeline = realReport()
+  const f = fixture({ outputs: ['headset'], report: pipeline.report })
+  f.supply(new Blob(['audio']))
+  await flush()
+  await f.message.isReady()
+  f.audios[1].error = { code: 3, message: chromiumMessages[3] }
+  f.audios[1].emit('error', { type: 'error' })
+  assert.equal(pipeline.entries.length, 1)
+  assert.equal(
+    pipeline.entries[0].message,
+    'The audio could not be decoded. The provider may have returned damaged audio.',
+  )
+})
+
+test('an audio error without a MediaError keeps reporting the event', async () => {
+  const f = fixture()
+  f.supply(new Blob(['audio']))
+  await flush()
+  await f.message.isReady()
+  const event = { type: 'error' }
+  f.audios[0].emit('error', event)
+  assert.equal(f.reportedErrors[0][0], event)
+})
+
+for (const status of [404, 500])
+  test(`external audio URL returning HTTP ${status} is reported by status without the URL`, async () => {
+    const pipeline = realReport()
+    const requested = []
+    const f = fixture({
+      engine: 'external-audio',
+      report: pipeline.report,
+      payload: { url: secretUrl },
+      fetch: async (url) => {
+        requested.push(url)
+        return new Response(`<html>${url} not found</html>`, {
+          status,
+          headers: { 'Content-Type': 'text/html' },
+        })
+      },
+    })
+    await assert.rejects(f.message.isReady())
+    assert.deepEqual(requested, [secretUrl])
+    assert.equal(f.audios[0].loads, 0)
+    assert.deepEqual(f.events, ['error'])
+    assert.equal(pipeline.entries.length, 1)
+    assert.equal(
+      pipeline.entries[0].message,
+      `The audio URL returned HTTP ${status}.`,
+    )
+    assert.doesNotMatch(
+      JSON.stringify(pipeline.entries),
+      /SECRETKEY123|audio\.example\.com|api_key/,
+    )
+  })

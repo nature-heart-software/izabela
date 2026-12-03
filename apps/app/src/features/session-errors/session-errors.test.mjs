@@ -483,3 +483,11 @@ test('credential readers that throw do not prevent reporting', () => {
   f.report(Error('Provider explanation'), 'speech', 'broken')
   assert.equal(f.store.entries.at(-1).message, 'Provider explanation')
 })
+
+test('a response body stream that drops mid-download is a connection failure with connection guidance', async () => {
+  const f = fixture()
+  await f.report(new TypeError('network error'), 'speech', 'openai')
+  assert.equal(f.store.entries[0].category, 'connection')
+  // The terse browser text is generic; the connection fallback text is shown.
+  assert.equal(f.store.entries[0].message, undefined)
+})

@@ -305,3 +305,66 @@ test('every speech engine query names its engine for session errors', async () =
     assert.equal(tagged, queries, `${engine}: untagged useQuery call`)
   }
 })
+
+for (const [body, expected] of [
+  [
+    JSON.stringify({ error: 'Voice "narrator" is not available.' }),
+    'Voice "narrator" is not available.',
+  ],
+  [
+    'Upstream TTS quota reached for today.',
+    'Upstream TTS quota reached for today.',
+  ],
+])
+  test(`custom speech engine decodes a Blob error body (${expected})`, async () => {
+    const entries = []
+    const { reportProviderError } = loadTypescript(
+      source('features/session-errors/report.ts'),
+      {
+        './index': {
+          __esModule: true,
+          default: { report: (entry) => entries.push(entry) },
+          normalizeProviderId: (value) => value,
+        },
+      },
+    )
+    const requests = []
+    const { engine } = loadTypescript(
+      source('plugins/speech-engines/custom/register.ts'),
+      {
+        '@/modules/speech-engine-manager': {
+          registerEngine: (engine) => engine,
+        },
+        '@/consts': { DEFAULT_LANGUAGE_CODE: 'en-US' },
+        vue: { defineAsyncComponent: () => null },
+        './store': {
+          store: {},
+          getProperty: (key) =>
+            ({ endpoint: 'http://localhost:5000/', streamAudio: false }[key]),
+        },
+        axios: {
+          post: async (...args) => {
+            requests.push(args)
+            throw Object.assign(Error('Request failed with status code 400'), {
+              response: { status: 400, data: new Blob([body]) },
+            })
+          },
+        },
+      },
+    )
+    const error = await engine
+      .synthesizeSpeech({ payload: { text: 'hi' }, credentials: {} })
+      .then(
+        () => assert.fail('synthesis should reject'),
+        (error) => error,
+      )
+    assert.equal(requests[0][2].responseType, 'blob')
+    assert.equal(error.response.status, 400)
+    assert.equal(
+      typeof error.response.data,
+      body.startsWith('{') ? 'object' : 'string',
+    )
+    reportProviderError(error, 'speech', 'customtts')
+    assert.equal(entries.length, 1)
+    assert.equal(entries[0].message, expected)
+  })

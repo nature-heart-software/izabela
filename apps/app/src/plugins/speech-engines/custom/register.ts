@@ -2,7 +2,12 @@ import { registerEngine } from '@/modules/speech-engine-manager'
 import { DEFAULT_LANGUAGE_CODE } from '@/consts'
 import axios from 'axios'
 import { defineAsyncComponent } from 'vue'
-import { ENGINE_ID, ENGINE_NAME, getVoiceName } from './shared'
+import {
+  decodeBlobErrorBody,
+  ENGINE_ID,
+  ENGINE_NAME,
+  getVoiceName,
+} from './shared'
 import { getProperty, store } from './store'
 
 const getSelectedVoice = () => getProperty('selectedVoice')
@@ -47,6 +52,9 @@ export const engine = registerEngine({
         { responseType: 'blob' },
       )
       .then((res) => res.data)
+      .catch(async (error) => {
+        throw await decodeBlobErrorBody(error)
+      })
   },
   getUseCacheOnEveryRequest() {
     if (getProperty('includeTimestamps')) return false

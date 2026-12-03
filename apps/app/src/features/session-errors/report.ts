@@ -11,6 +11,8 @@ const connectionCodes = new Set([
   'ECONNABORTED',
   'ERR_NETWORK',
   'UND_ERR_CONNECT_TIMEOUT',
+  // An <audio> element that stopped downloading (see modules/izabela/playback-error).
+  'MEDIA_ERR_NETWORK',
   14,
 ])
 const subscriptionCodes = new Set([
@@ -27,7 +29,7 @@ const connectionMessage =
   /\b(ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNABORTED)\b/
 // Transport wrappers that say nothing about the provider's actual failure.
 const genericMessage =
-  /^(Request failed with status code \d+|HTTP error! Status: \d+|Network Error|Failed to fetch|fetch failed|NetworkError when attempting to fetch resource\.)$/
+  /^(Request failed with status code \d+|HTTP error! Status: \d+|Network Error|Failed to fetch|fetch failed|network error|NetworkError when attempting to fetch resource\.)$/
 export const MAX_ERROR_MESSAGE_LENGTH = 300
 
 /**
@@ -127,7 +129,8 @@ export function classifyProviderError(
       (typeof value.response?.data?.error === 'string' &&
         connectionMessage.test(value.response.data.error)) ||
       (value.name === 'TypeError' &&
-        /^(Failed to fetch|fetch failed|NetworkError when attempting to fetch resource\.)$/.test(
+        // "network error": a response body stream that dropped mid-download.
+        /^(Failed to fetch|fetch failed|network error|NetworkError when attempting to fetch resource\.)$/.test(
           value.message,
         ))
     )

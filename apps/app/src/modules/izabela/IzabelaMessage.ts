@@ -12,6 +12,7 @@ import {
 import { IzabelaMessageEvent, IzabelaMessagePayload } from './types'
 import hash from 'object-hash'
 import { reportProviderError } from '@/features/session-errors/report'
+import { toPlaybackError } from './playback-error'
 
 type DownloadResponse = Blob | Response
 
@@ -157,7 +158,9 @@ export default (messagePayload: IzabelaMessagePayload) => {
                 console.error(error)
                 return null
               }
-              audioElement.addEventListener('error', onError)
+              audioElement.addEventListener('error', (e: Event) =>
+                onAudioError(audioElement, e),
+              )
               audioElement.addEventListener('ended', () =>
                 onAudioEnded(audioElement),
               )
@@ -295,7 +298,13 @@ export default (messagePayload: IzabelaMessagePayload) => {
 
     let audioPromise: Promise<DownloadResponse>
     if (engineName === 'external-audio') {
-      audioPromise = fetch(payload.url)
+      audioPromise = fetch(payload.url).then((res) => {
+        // An error page must not be played as audio. The URL can carry a key
+        // in its query string, so only the status is reported.
+        if (!res.ok)
+          throw new Error(`The audio URL returned HTTP ${res.status}.`)
+        return res
+      })
     } else {
       const engine = getEngine()
       if (!engine)
@@ -410,7 +419,17 @@ export default (messagePayload: IzabelaMessagePayload) => {
     })
     audio.addEventListener('started', () => emitter.emit('started'))
     audio.addEventListener('ended', () => onAudioEnded(audio))
-    audio.addEventListener('error', (e) => onError(e))
+    audio.addEventListener('error', (e) => onAudioError(audio, e))
+  }
+
+  // Report the element's MediaError as a readable message instead of the bare
+  // Event, which carries no message.
+  function onAudioError(element: HTMLAudioElement, e: Event) {
+    onError(
+      toPlaybackError(element.error, {
+        external: engineName === 'external-audio',
+      }) ?? e,
+    )
   }
 
   function onError(e: unknown) {
