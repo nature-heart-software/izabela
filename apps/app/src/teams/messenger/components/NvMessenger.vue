@@ -97,7 +97,7 @@
       target="#moveable"
       @drag="onDrag"
     />
-    <NvSessionErrorToasts :anchor="messenger?.$el" />
+    <NvSessionErrorToasts />
   </div>
 </template>
 <script lang="ts" setup>

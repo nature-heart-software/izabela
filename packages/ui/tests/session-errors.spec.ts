@@ -4,7 +4,6 @@ import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import * as Vue from 'vue'
 import * as Ark from '@ark-ui/vue'
 import * as Router from 'vue-router'
-import * as Floating from '@floating-ui/vue'
 import { execFileSync } from 'node:child_process'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import ts from 'typescript'
@@ -80,8 +79,6 @@ const bridgeWindow = window as unknown as Window & {
   }
   ElectronMessengerWindow: { openDevTools: () => void }
 }
-let trackerStarts = 0,
-  trackerStops = 0
 const Div = Vue.defineComponent({
   setup:
     (_, { slots }) =>
@@ -92,17 +89,6 @@ const Div = Vue.defineComponent({
 const imports: Record<string, any> = {
   vue: Vue,
   '@ark-ui/vue': Ark,
-  '@floating-ui/vue': {
-    ...Floating,
-    autoUpdate(...args: Parameters<typeof Floating.autoUpdate>) {
-      trackerStarts++
-      const stop = Floating.autoUpdate(...args)
-      return () => {
-        trackerStops++
-        stop()
-      }
-    },
-  },
   '@packages/ui': ui,
   '@/styled-system/css': { css: () => '' },
   '@/styled-system/patterns': {
@@ -219,8 +205,6 @@ beforeEach(() => {
     id: futureEngineId,
     name: 'Future Translation Plugin',
   })
-  trackerStarts = 0
-  trackerStops = 0
   vi.stubGlobal(
     'ResizeObserver',
     class {
@@ -382,17 +366,15 @@ it('shows the newest error even when three notifications are already visible and
   expect(errors.entries.length).toBe(4)
 })
 
-it('tracks a moving anchor only while toast surfaces are active', async () => {
+it('places toasts in the bottom-right corner as Ark UI stacked toasts that stay clickable', async () => {
   bridgeWindow.ElectronSessionErrors = {
     read: vi.fn(async () => ({ entries: [], revision: 0 })),
   } as any
   const portal = document.createElement('div')
-  const anchor = document.createElement('div')
-  document.body.append(portal, anchor)
+  document.body.append(portal)
   const wrapper = mount(
     compile('features/session-errors/NvSessionErrorToasts.vue'),
     {
-      props: { anchor },
       global: {
         provide: {
           theme: ui.themes.get('dark'),
@@ -403,7 +385,6 @@ it('tracks a moving anchor only while toast surfaces are active', async () => {
   )
   wrappers.push(wrapper)
   await flushPromises()
-  expect(trackerStarts).toBe(0)
   errors.entries = [
     {
       id: '3',
@@ -413,10 +394,20 @@ it('tracks a moving anchor only while toast surfaces are active', async () => {
     },
   ]
   await flushPromises()
-  expect(trackerStarts).toBeGreaterThan(0)
-  errors.entries = []
-  await flushPromises()
-  expect(trackerStops).toBe(trackerStarts)
+  const group = portal.querySelector<HTMLElement>(
+    '[data-scope="toast"][data-part="group"]',
+  )!
+  expect(group.dataset.placement).toBe('bottom-end')
+  expect(group.style.position).toBe('fixed')
+  const root = document.getElementById('toast:session-error-3')!
+  expect(group.contains(root)).toBe(true)
+  expect(root.dataset.placement).toBe('bottom-end')
+  // Ark's showcase stack: collapsed until hovered, positioned by zag's CSS variables.
+  expect(root.hasAttribute('data-overlap')).toBe(true)
+  expect(root.style.position).toBe('absolute')
+  expect(root.style.getPropertyValue('--remove-delay')).toBe('400ms')
+  // Copy and Dismiss stay clickable through the click-through overlay.
+  expect(root.classList.contains('hitbox')).toBe(true)
 })
 
 it('restores main-process session history on renderer reload without replaying toasts or echoing an old snapshot to main', async () => {
