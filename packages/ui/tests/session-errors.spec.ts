@@ -10,6 +10,8 @@ import ts from 'typescript'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
+import * as workArea from '../../../apps/app/src/utils/work-area'
+import * as messengerConsts from '../../../apps/app/src/teams/messenger/consts'
 const uiPath = '../../../coverage/ui-client/test-client.js'
 execFileSync(
   process.execPath,
@@ -134,6 +136,8 @@ const imports: Record<string, any> = {
     useMessengerStateStore: () => ({ markForRestart: false }),
   },
   '@/consts.ts': { isGameOverlay: false },
+  '@/teams/messenger/consts': messengerConsts,
+  '@/utils/work-area': workArea,
   '@/utils/text': { copyTextToClipboard: vi.fn(async () => {}) },
 }
 const route = Vue.reactive({ name: '' as string })
@@ -408,6 +412,324 @@ it('places toasts in the bottom-right corner as Ark UI stacked toasts that stay 
   expect(root.style.getPropertyValue('--remove-delay')).toBe('400ms')
   // Copy and Dismiss stay clickable through the click-through overlay.
   expect(root.classList.contains('hitbox')).toBe(true)
+})
+
+it('keeps toasts inside the screen work area with the messenger edge padding', async () => {
+  // A 1024x768 display whose taskbar takes 48px at the bottom.
+  const geometry: Record<string, number> = {
+    screenX: 0,
+    screenY: 0,
+    outerWidth: 1024,
+    outerHeight: 768,
+    innerWidth: 1024,
+    innerHeight: 768,
+  }
+  const screenGeometry: Record<string, number> = {
+    availLeft: 0,
+    availTop: 0,
+    availWidth: 1024,
+    availHeight: 720,
+  }
+  const restore = [
+    ...Object.keys(geometry).map((key) => [window, key] as const),
+    ...Object.keys(screenGeometry).map((key) => [window.screen, key] as const),
+  ].map(([target, key]) => {
+    const own = Object.getOwnPropertyDescriptor(target, key)
+    const values = target === window ? geometry : screenGeometry
+    Object.defineProperty(target, key, {
+      configurable: true,
+      get: () => values[key],
+    })
+    return () =>
+      own
+        ? Object.defineProperty(target, key, own)
+        : delete (target as any)[key]
+  })
+  try {
+    bridgeWindow.ElectronSessionErrors = {
+      read: vi.fn(async () => ({ entries: [], revision: 0 })),
+    } as any
+    const portal = document.createElement('div')
+    document.body.append(portal)
+    const wrapper = mount(
+      compile('features/session-errors/NvSessionErrorToasts.vue'),
+      {
+        global: {
+          provide: {
+            theme: ui.themes.get('dark'),
+            'router-overlay': Vue.ref(portal),
+          },
+        },
+      },
+    )
+    wrappers.push(wrapper)
+    await flushPromises()
+    errors.entries = [
+      {
+        id: '4',
+        category: 'other',
+        operation: 'speech',
+        createdAt: '2026-01-01T12:00:00Z',
+      },
+    ]
+    await flushPromises()
+    const group = portal.querySelector<HTMLElement>(
+      '[data-scope="toast"][data-part="group"]',
+    )!
+    const edges = () => [
+      group.style.getPropertyValue('bottom'),
+      group.style.getPropertyValue('inset-inline-end'),
+    ]
+    // Ark keeps its safe-area wrappers; the offsets are padding plus taskbar inset.
+    expect(edges()[0]).toContain(' 60px)')
+    expect(edges()[1]).toContain('(12px ')
+    // The taskbar moves to the right edge; resizing re-measures.
+    screenGeometry.availHeight = 768
+    screenGeometry.availWidth = 962
+    window.dispatchEvent(new Event('resize'))
+    await flushPromises()
+    expect(edges()[0]).toContain(' 12px)')
+    expect(edges()[1]).toContain('(74px ')
+  } finally {
+    restore.forEach((undo) => undo())
+  }
+})
+
+it('picks the toast corner away from the messenger and keeps a visible stack together', async () => {
+  bridgeWindow.ElectronSessionErrors = {
+    read: vi.fn(async () => ({ entries: [], revision: 0 })),
+  } as any
+  const portal = document.createElement('div')
+  const messenger = document.createElement('div')
+  messenger.dataset.vStep = 'messenger-window'
+  // jsdom's window is 1024 wide; no work-area geometry means a bottom taskbar.
+  let messengerLeft = 600
+  messenger.getBoundingClientRect = () =>
+    ({
+      left: messengerLeft,
+      right: messengerLeft + 400,
+      top: 500,
+      bottom: 700,
+    } as DOMRect)
+  document.body.append(portal, messenger)
+  const wrapper = mount(
+    compile('features/session-errors/NvSessionErrorToasts.vue'),
+    {
+      global: {
+        provide: {
+          theme: ui.themes.get('dark'),
+          'router-overlay': Vue.ref(portal),
+        },
+      },
+    },
+  )
+  wrappers.push(wrapper)
+  await flushPromises()
+  const report = async (id: number) => {
+    errors.entries = [
+      ...errors.entries,
+      {
+        id: String(id),
+        category: 'other',
+        operation: 'speech',
+        createdAt: '2026-01-01T12:00:00Z',
+      },
+    ]
+    await flushPromises()
+  }
+  const group = () => {
+    const groups = portal.querySelectorAll<HTMLElement>(
+      '[data-scope="toast"][data-part="group"]',
+    )
+    expect(groups).toHaveLength(1)
+    return groups[0]
+  }
+  const shown = () =>
+    [...group().querySelectorAll<HTMLElement>('[data-part="root"]')].map(
+      (root) => [root.id, root.dataset.placement],
+    )
+  // Messenger right of the midpoint: bottom-left corner, still capped at three.
+  for (let id = 1; id <= 4; id++) await report(id)
+  expect(group().dataset.placement).toBe('bottom-start')
+  expect(shown()).toEqual(
+    [4, 3, 2].map((id) => [`toast:session-error-${id}`, 'bottom-start']),
+  )
+  // A messenger that does not reach the visible stack leaves it where it is.
+  messengerLeft = 100
+  await report(5)
+  expect(group().dataset.placement).toBe('bottom-start')
+  expect(shown().map(([id]) => id)).toEqual(
+    [5, 4, 3].map((id) => `toast:session-error-${id}`),
+  )
+  // Once the stack is gone, the next toast takes the new corner.
+  errors.entries = []
+  await flushPromises()
+  await report(6)
+  expect(group().dataset.placement).toBe('bottom-end')
+  expect(shown()).toEqual([['toast:session-error-6', 'bottom-end']])
+  const root = document.getElementById('toast:session-error-6')!
+  expect(root.classList.contains('hitbox')).toBe(true)
+  expect(root.hasAttribute('data-overlap')).toBe(true)
+  expect(root.querySelector('[aria-label="Copy error"]')).not.toBeNull()
+  expect(
+    root.querySelector('[aria-label="Dismiss notification"]'),
+  ).not.toBeNull()
+  // The restarted machine still drives the stack and its cap.
+  for (let id = 7; id <= 9; id++) await report(id)
+  expect(shown().map(([id]) => id)).toEqual(
+    [9, 8, 7].map((id) => `toast:session-error-${id}`),
+  )
+  const roots = group().querySelectorAll<HTMLElement>('[data-part="root"]')
+  expect(roots[0].hasAttribute('data-first')).toBe(true)
+  expect(roots[1].style.getPropertyValue('--index')).toBe('1')
+})
+
+it('moves a visible stack away from a messenger or panel that reaches it, keeping order and remaining time', async () => {
+  vi.useFakeTimers({
+    toFake: [
+      'setTimeout',
+      'clearTimeout',
+      'setInterval',
+      'clearInterval',
+      'Date',
+    ],
+  })
+  // jsdom's window is 1024x768 with no taskbar: the toasts use the bottom edge.
+  const place = (left: number, top: number, width: number, height: number) =>
+    ({ left, top, right: left + width, bottom: top + height } as DOMRect)
+  const rects = vi
+    .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+    .mockImplementation(function (this: HTMLElement) {
+      if (this.matches('[data-scope="toast"][data-part="root"]'))
+        return this.dataset.placement?.endsWith('end')
+          ? place(628, 600, 384, 156)
+          : place(12, 600, 384, 156)
+      return place(0, 0, 0, 0)
+    })
+  try {
+    bridgeWindow.ElectronSessionErrors = {
+      read: vi.fn(async () => ({ entries: [], revision: 0 })),
+    } as any
+    const portal = document.createElement('div')
+    const messengerElement = document.createElement('div')
+    messengerElement.dataset.vStep = 'messenger-window'
+    let messengerRect = place(100, 100, 400, 200)
+    messengerElement.getBoundingClientRect = () => messengerRect
+    const panelElement = document.createElement('div')
+    panelElement.setAttribute('aria-label', 'Messenger panel')
+    let panelRect = place(0, 0, 0, 0)
+    panelElement.getBoundingClientRect = () => panelRect
+    document.body.append(portal, messengerElement, panelElement)
+    const messenger = { moved: Vue.ref(0), isViewShown: Vue.ref(false) }
+    const wrapper = mount(
+      compile('features/session-errors/NvSessionErrorToasts.vue'),
+      {
+        global: {
+          provide: {
+            theme: ui.themes.get('dark'),
+            'router-overlay': Vue.ref(portal),
+            messenger,
+          },
+        },
+      },
+    )
+    wrappers.push(wrapper)
+    await flushPromises()
+    const report = async (id: number) => {
+      errors.entries = [
+        ...errors.entries,
+        {
+          id: String(id),
+          category: 'other',
+          operation: 'speech',
+          createdAt: '2026-01-01T12:00:00Z',
+        },
+      ]
+      await flushPromises()
+    }
+    const group = () => {
+      const groups = portal.querySelectorAll<HTMLElement>(
+        '[data-scope="toast"][data-part="group"]',
+      )
+      expect(groups).toHaveLength(1)
+      return groups[0]
+    }
+    const stack = () =>
+      [...group().querySelectorAll<HTMLElement>('[data-part="root"]')].map(
+        (root) => [root.id, root.style.getPropertyValue('--duration')],
+      )
+    const drag = async (rect: DOMRect) => {
+      messengerRect = rect
+      messenger.moved.value++
+      await flushPromises()
+      // Past the drag throttle, so a trailing check runs too.
+      vi.advanceTimersByTime(100)
+      await flushPromises()
+    }
+    // Messenger in the top-left: toasts in the bottom-right corner.
+    await report(1)
+    vi.advanceTimersByTime(1000)
+    await report(2)
+    vi.advanceTimersByTime(1000)
+    await report(3)
+    vi.advanceTimersByTime(1000)
+    expect(group().dataset.placement).toBe('bottom-end')
+    expect(stack()).toEqual([
+      ['toast:session-error-3', '8000ms'],
+      ['toast:session-error-2', '8000ms'],
+      ['toast:session-error-1', '8000ms'],
+    ])
+    // Dragged onto the stack: the whole stack moves to the opposite corner,
+    // same toasts and order, each with the time it had left.
+    await drag(place(560, 520, 400, 200))
+    expect(group().dataset.placement).toBe('bottom-start')
+    expect(stack()).toEqual([
+      ['toast:session-error-3', '7000ms'],
+      ['toast:session-error-2', '6000ms'],
+      ['toast:session-error-1', '5000ms'],
+    ])
+    expect(errors.entries).toHaveLength(3)
+    // Dragged back and forth across the middle without reaching the stack: it
+    // is neither moved nor re-created (same durations), even though the
+    // messenger's center ends up left of the midpoint.
+    for (const left of [330, 290, 340, 312, 300])
+      await drag(place(left, 100, 400, 200))
+    expect(group().dataset.placement).toBe('bottom-start')
+    expect(stack()).toEqual([
+      ['toast:session-error-3', '7000ms'],
+      ['toast:session-error-2', '6000ms'],
+      ['toast:session-error-1', '5000ms'],
+    ])
+    // The carried toasts still expire on their original schedule.
+    vi.advanceTimersByTime(5000 - 500 + 400)
+    await flushPromises()
+    expect(stack().map(([id]) => id)).toEqual([
+      'toast:session-error-3',
+      'toast:session-error-2',
+    ])
+    // A panel opening over the stack moves it too, once the panel has settled.
+    panelRect = place(0, 360, 420, 400)
+    messenger.isViewShown.value = true
+    await flushPromises()
+    vi.advanceTimersByTime(320)
+    await flushPromises()
+    expect(group().dataset.placement).toBe('bottom-end')
+    expect(stack().map(([id]) => id)).toEqual([
+      'toast:session-error-3',
+      'toast:session-error-2',
+    ])
+    // New toasts join the moved stack and the cap still holds at three.
+    await report(4)
+    await report(5)
+    expect(group().dataset.placement).toBe('bottom-end')
+    expect(stack().map(([id]) => id)).toEqual(
+      [5, 4, 3].map((id) => `toast:session-error-${id}`),
+    )
+    expect(errors.entries).toHaveLength(5)
+  } finally {
+    rects.mockRestore()
+    vi.useRealTimers()
+  }
 })
 
 it('restores main-process session history on renderer reload without replaying toasts or echoing an old snapshot to main', async () => {

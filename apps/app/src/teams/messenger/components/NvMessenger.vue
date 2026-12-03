@@ -74,10 +74,10 @@
     <Moveable
       ref="moveable"
       :bounds="{
-        left: 12,
-        right: viewport.width - 12,
-        top: 12,
-        bottom: viewport.height - 12,
+        left: MESSENGER_EDGE_PADDING,
+        right: viewport.width - MESSENGER_EDGE_PADDING,
+        top: MESSENGER_EDGE_PADDING,
+        bottom: viewport.height - MESSENGER_EDGE_PADDING,
       }"
       :dragTarget="document.querySelector('.moveable-handle')"
       :draggable="true"
@@ -96,6 +96,7 @@
       :className="css({ opacity: 0 })"
       target="#moveable"
       @drag="onDrag"
+      @dragEnd="moved++"
     />
     <NvSessionErrorToasts />
   </div>
@@ -133,6 +134,7 @@ import debounce from 'lodash/debounce'
 import { useElementSize, useEventListener, useWindowSize } from '@vueuse/core'
 import throttle from 'lodash/throttle'
 import { isGameOverlay } from '@/consts.ts'
+import { MESSENGER_EDGE_PADDING } from '@/teams/messenger/consts'
 import { Popover, usePopover } from '@ark-ui/vue'
 import { getTabStops } from '@/utils/focus'
 import NvSessionErrorToasts from '@/features/session-errors/NvSessionErrorToasts.vue'
@@ -307,9 +309,12 @@ const navigateTo = async (location: RouteLocationRaw) => {
 }
 
 const isViewShown = computed(() => popover.value.open)
+// Bumped on every drag step and at drag end, so overlays such as the toasts can move out of the way.
+const moved = ref(0)
 provide('messenger', {
   navigateTo,
   isViewShown,
+  moved,
 })
 
 const { width: windowWidth, height: windowHeight } = useWindowSize()
@@ -371,6 +376,7 @@ const onDrag = (event: any) => {
     savePosition(event)
   }
   if (popover.value.open) popover.value.reposition()
+  moved.value++
 }
 // watch(() => messengerWindowStore.isShown, (isShown) => {
 //   console.log(gsap.getProperty(messenger.value, 'y'))

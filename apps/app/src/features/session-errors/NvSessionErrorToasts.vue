@@ -1,7 +1,8 @@
 <template>
   <Teleport v-if="portal" :to="portal">
-    <!-- Ark places the group and drives every toast's position, stacking and enter/exit through CSS variables. -->
-    <Toaster :toaster="toaster" data-session-error-toasts>
+    <!-- Ark places the group and drives every toast's position, stacking and enter/exit through CSS variables.
+         Toaster renders only the placement it was set up with, so a new corner remounts it. -->
+    <Toaster :key="placement" :toaster="toaster" data-session-error-toasts>
       <template #default="toast">
         <Toast.Root
           :class="[hitboxClass, toastClass]"
@@ -68,13 +69,16 @@
 <script setup lang="ts">
 import {
   inject,
+  nextTick,
   onBeforeUnmount,
   onMounted,
   reactive,
+  ref,
   watch,
   type Ref,
 } from 'vue'
 import { Toast, Toaster, createToaster } from '@ark-ui/vue'
+import throttle from 'lodash/throttle'
 import {
   NvAlert,
   NvButton,
@@ -93,18 +97,60 @@ import {
   formatSessionErrorTime,
 } from './format'
 import { copyTextToClipboard } from '@/utils/text'
+import {
+  getToastCorner,
+  getWorkAreaInsets,
+  rectsOverlap,
+  type ToastCorner,
+} from '@/utils/work-area'
+import { MESSENGER_EDGE_PADDING } from '@/teams/messenger/consts'
 import type { SessionError } from './store'
 const portal = inject<Ref<HTMLElement | undefined>>('router-overlay')
+// NvMessenger bumps `moved` while it is dragged; `isViewShown` follows its panel.
+const messenger = inject<{
+  moved?: Ref<number>
+  isViewShown?: Ref<boolean>
+}>('messenger', {})
 const store = useSessionErrorsStore()
-const placement = 'bottom-end'
+const rectsOf = (selector: string) =>
+  [...document.querySelectorAll(selector)].map((element) =>
+    element.getBoundingClientRect(),
+  )
+const messengerRects = () => [
+  ...rectsOf('[data-v-step="messenger-window"]'),
+  ...rectsOf('[aria-label="Messenger panel"]'),
+]
+// On the taskbar's edge, away from the messenger and its open panel.
+function toastCorner() {
+  return getToastCorner(
+    getWorkAreaInsets(window),
+    { width: window.innerWidth, height: window.innerHeight },
+    messengerRects(),
+  )
+}
+const placement = ref<ToastCorner>(toastCorner())
+// The overlay covers the whole display: keep toasts clear of the taskbar, as far from it as the messenger keeps from edges.
+function edgeOffsets() {
+  const insets = getWorkAreaInsets(window)
+  const offset = (inset: number) => `${inset + MESSENGER_EDGE_PADDING}px`
+  return {
+    top: offset(insets.top),
+    right: offset(insets.right),
+    bottom: offset(insets.bottom),
+    left: offset(insets.left),
+  }
+}
 // Ark UI's default toast showcase: a stack that collapses until hovered.
 const toaster = createToaster({
-  placement,
+  placement: placement.value,
   max: 3,
   overlap: true,
   gap: tokens.spacing['3'],
-  offsets: `${tokens.spacing['3']}px`,
+  offsets: edgeOffsets(),
 })
+// zag merges this into the group context, which re-renders the group's placement style.
+const updateOffsets = () =>
+  toaster.machine.setContext({ offsets: edgeOffsets() })
 // Ark UI's toast styling for zag's placement variables (@ark-ui/vue@3.14.0 .storybook/styles/toast.css).
 const toastClass = css({
   width: '384px',
@@ -144,6 +190,97 @@ async function copy(toastId: string, error?: SessionError) {
     }, 2000),
   )
 }
+let disposed = false
+// Lets the 400ms closed-state slide finish before Ark unmounts a toast.
+const removeDelay = 400
+const stackRects = () =>
+  rectsOf(
+    `[id="toast-group:${placement.value}"] [data-part="root"][data-state="open"]`,
+  )
+// The visible toasts, oldest first, each with the time it has left (zag
+// subtracts the elapsed time from `remaining` only when a toast pauses).
+function carryToasts() {
+  return toaster
+    .getToastsByPlacement(placement.value)
+    .flatMap((toast) => {
+      const state = toast.getState()
+      const { id, title, description, meta, remaining, createdAt } =
+        state.context
+      if (!state.hasTag('visible')) return []
+      const left = state.hasTag('paused')
+        ? remaining
+        : remaining - (Date.now() - createdAt)
+      return left > 0
+        ? [
+            {
+              id,
+              type: 'error' as const,
+              title,
+              description,
+              meta,
+              duration: left,
+            },
+          ]
+        : []
+    })
+    .reverse()
+}
+// zag tracks one live placement, and Ark's Toaster renders only the one it was
+// set up with: a new corner re-creates the stack there, with its order and
+// remaining times, so it slides in from its new edge.
+async function settleCorner() {
+  if (disposed) return
+  const corner = toastCorner()
+  if (corner === placement.value) return
+  // Hysteresis: a stack only moves once the messenger or its panel reaches it,
+  // so a messenger near the middle of the screen never makes it flip back and forth.
+  if (
+    toaster.getCount() &&
+    !rectsOverlap(messengerRects(), stackRects(), MESSENGER_EDGE_PADDING)
+  )
+    return
+  const carried = carryToasts()
+  toaster.remove()
+  toaster.machine.setContext({ placement: corner })
+  placement.value = corner
+  // The remount stops and restarts the emptied machine; add toasts after it.
+  await nextTick()
+  if (disposed) return
+  carried.forEach((toast) => toaster.create({ ...toast, removeDelay }))
+}
+async function present(error: SessionError) {
+  // Closed or cleared while queued: history no longer has it.
+  const stale = () =>
+    disposed || !store.entries.some((entry) => entry.id === error.id)
+  if (stale()) return
+  // A moved taskbar fires no window event; pick it up with the next toast.
+  updateOffsets()
+  await settleCorner()
+  if (stale()) return
+  // Keep new failures visible during a burst without discarding session history.
+  if (toaster.getCount() >= 3) {
+    const oldest = toaster.getToastsByPlacement(placement.value).at(-1)
+    if (oldest) toaster.remove(oldest.id)
+  }
+  const { title, message } = describeSessionError(error)
+  toaster.create({
+    id: `session-error-${error.id}`,
+    type: 'error',
+    title,
+    description: message,
+    meta: { createdAt: error.createdAt, error },
+    duration: 8000,
+    removeDelay,
+  })
+}
+// One at a time, so a burst never races a corner switch or a moving stack.
+let queue = Promise.resolve()
+function enqueue(task: () => Promise<void>) {
+  queue = queue
+    .then(task)
+    // One broken toast must not block the ones queued after it.
+    .catch((reason) => console.error(reason))
+}
 watch(
   () => store.entries,
   (entries) => {
@@ -151,28 +288,34 @@ watch(
     for (const error of entries) {
       if (seen.has(error.id)) continue
       seen.add(error.id)
-      // Keep new failures visible during a burst without discarding session history.
-      if (toaster.getCount() >= 3) {
-        const oldest = toaster.getToastsByPlacement(placement).at(-1)
-        if (oldest) toaster.remove(oldest.id)
-      }
-      const { title, message } = describeSessionError(error)
-      toaster.create({
-        id: `session-error-${error.id}`,
-        type: 'error',
-        title,
-        description: message,
-        meta: { createdAt: error.createdAt, error },
-        duration: 8000,
-        // Lets the 400ms closed-state slide finish before Ark unmounts the toast.
-        removeDelay: 400,
-      })
+      enqueue(() => present(error))
     }
   },
   { flush: 'sync' },
 )
-let disposed = false
+// Follow the messenger while toasts are visible: during a drag, at its end and
+// when its panel opens or closes (checked again once the panel has animated in).
+const followMessenger = throttle(() => {
+  if (toaster.getCount()) enqueue(settleCorner)
+}, 100)
+const panelSettleDelay = 320
+let panelTimer: ReturnType<typeof setTimeout> | undefined
+watch(() => messenger.moved?.value, followMessenger)
+watch(
+  () => messenger.isViewShown?.value,
+  () => {
+    followMessenger()
+    clearTimeout(panelTimer)
+    panelTimer = setTimeout(followMessenger, panelSettleDelay)
+  },
+)
+function onResize() {
+  updateOffsets()
+  followMessenger()
+}
 onMounted(async () => {
+  // Resizes cover page zoom and moves to a display of another size.
+  window.addEventListener('resize', onResize)
   await store.$whenReady()
   const snapshot = await window.ElectronSessionErrors.read()
   if (disposed) return
@@ -186,6 +329,9 @@ onMounted(async () => {
 })
 onBeforeUnmount(() => {
   disposed = true
+  window.removeEventListener('resize', onResize)
+  followMessenger.cancel()
+  clearTimeout(panelTimer)
   copiedTimers.forEach((timer) => clearTimeout(timer))
   toaster.remove()
 })
