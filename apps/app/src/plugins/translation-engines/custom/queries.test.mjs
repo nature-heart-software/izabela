@@ -13,6 +13,11 @@ test('custom language catalog sends the API key and scopes cached data to endpoi
   let query
   loadTypescript(fileURLToPath(new URL('./queries.ts', import.meta.url)), {
     vue,
+    '@/features/session-errors/query': loadTypescript(
+      fileURLToPath(
+        new URL('../../../features/session-errors/query.ts', import.meta.url),
+      ),
+    ),
     'vue-query': {
       useQuery: (options) => {
         query = { key: options.queryKey, fn: options.queryFn, options }
