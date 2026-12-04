@@ -498,33 +498,33 @@ test('removes local file paths that name the OS user from provider messages', as
     // google-auth-library when the credentials file in userData is missing.
     [
       String.raw`Unable to read the credential file specified by the GOOGLE_APPLICATION_CREDENTIALS environment variable: The file at C:\Users\Jane Doe\AppData\Roaming\Izabela\google-cloud-credentials.json does not exist, or it is not a file. ENOENT: no such file or directory, lstat 'C:\Users\Jane Doe\AppData\Roaming\Izabela\google-cloud-credentials.json'`,
-      "Unable to read the credential file specified by the GOOGLE_APPLICATION_CREDENTIALS environment variable: The file at [path] does not exist, or it is not a file. ENOENT: no such file or directory, lstat '[path]'",
+      "Unable to read the credential file specified by the GOOGLE_APPLICATION_CREDENTIALS environment variable: The file at [REDACTED] does not exist, or it is not a file. ENOENT: no such file or directory, lstat '[REDACTED]'",
     ],
     [
       String.raw`ENOENT: no such file or directory, open 'C:\Users\jdoe\AppData\Roaming\Izabela\key.json'`,
-      "ENOENT: no such file or directory, open '[path]'",
+      "ENOENT: no such file or directory, open '[REDACTED]'",
     ],
     [
       String.raw`EPERM: operation not permitted, mkdir "C:\Users\Jane Doe"`,
-      'EPERM: operation not permitted, mkdir "[path]"',
+      'EPERM: operation not permitted, mkdir "[REDACTED]"',
     ],
     // JSON-escaped and forward-slash Windows paths.
     [
       String.raw`{"path":"C:\\Users\\jdoe\\key.json"} and C:/Users/jdoe/key.json.`,
-      '{"path":"[path]"} and [path].',
+      '{"path":"[REDACTED]"} and [REDACTED].',
     ],
     [
       String.raw`Cannot read \\fileserver\home$\jdoe\key.json or \\?\C:\Users\jdoe\key.json, retry`,
-      'Cannot read [path] or [path], retry',
+      'Cannot read [REDACTED] or [REDACTED], retry',
     ],
     [
       'Missing /home/jdoe/.config/izabela/key.json and /Users/Jane Doe/Library/Application Support/Izabela/key.json.',
-      'Missing [path] and [path].',
+      'Missing [REDACTED] and [REDACTED].',
     ],
-    ['Cannot open ~/secrets/key.json now', 'Cannot open [path] now'],
+    ['Cannot open ~/secrets/key.json now', 'Cannot open [REDACTED] now'],
     [
       'Bad file:///C:/Users/jdoe/key.json and file:///home/jdoe/key.json here',
-      'Bad [path] and [path] here',
+      'Bad [REDACTED] and [REDACTED] here',
     ],
   ]
   for (const [message] of cases) await f.report(Error(message), 'translation')
@@ -540,15 +540,15 @@ test('removes IP addresses, including the public IP in the Google Translate 429 
   const cases = [
     [
       'Too Many Requests IP: 203.0.113.42, Time: 2026-12-04T10:11:12Z, Url: https://www.google.com/sorry/index?continue=https://translate.google.com/translate_a/single',
-      'Too Many Requests IP: [ip], Time: 2026-12-04T10:11:12Z, Url: https://www.google.com/sorry/index?continue=https://translate.google.com/translate_a/single',
+      'Too Many Requests IP: [REDACTED], Time: 2026-12-04T10:11:12Z, Url: https://www.google.com/sorry/index?continue=https://translate.google.com/translate_a/single',
     ],
     [
       'Too Many Requests IP: 2a01:e0a:1f2:3b40:9c1d:2e3f:4a5b:6c7d, Time: now',
-      'Too Many Requests IP: [ip], Time: now',
+      'Too Many Requests IP: [REDACTED], Time: now',
     ],
     [
       'connect ETIMEDOUT 192.168.1.20:443 via http://10.0.0.5:8080/v1 from 2001:db8::7, [2001:db8::1]:443, fe80::1%eth0 and ::ffff:198.51.100.3.',
-      'connect ETIMEDOUT [ip]:443 via http://[ip]:8080/v1 from [ip], [ip]:443, [ip]%eth0 and [ip].',
+      'connect ETIMEDOUT [REDACTED]:443 via http://[REDACTED]:8080/v1 from [REDACTED], [REDACTED]:443, [REDACTED]%eth0 and [REDACTED].',
     ],
     // Loopback identifies nobody and tells a local server failure apart.
     [
@@ -558,7 +558,7 @@ test('removes IP addresses, including the public IP in the Google Translate 429 
     // Four in-range numbers are treated as an address; prefixed or longer versions survive.
     [
       'engine 1.2.3.4 failed, v1.2.3.4, 1.2.3.4.5, node 20.11.1, build 120.0.6099.109',
-      'engine [ip] failed, v1.2.3.4, 1.2.3.4.5, node 20.11.1, build 120.0.6099.109',
+      'engine [REDACTED] failed, v1.2.3.4, 1.2.3.4.5, node 20.11.1, build 120.0.6099.109',
     ],
   ]
   for (const [message] of cases) await f.report(Error(message), 'translation')
@@ -616,6 +616,6 @@ test('paths and IP addresses are removed before a renderer report crosses IPC', 
   )
   assert.equal(
     sent[0].message,
-    "ENOENT: no such file or directory, open '[path]' from [ip]",
+    "ENOENT: no such file or directory, open '[REDACTED]' from [REDACTED]",
   )
 })

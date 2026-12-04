@@ -71,11 +71,11 @@ const loopback = /^\[?(?:127\.[\d.]+|0\.0\.0\.0|::1?|(?:0{1,4}:){7}0{0,3}1)\]?$/
 /** Remove file system paths and IP addresses, which identify the user or their machine. */
 function redactLocalDetails(text: string) {
   return text
-    .replace(quotedPath, '$1[path]')
-    .replace(fileUrl, '[path]')
-    .replace(localPath, '[path]')
+    .replace(quotedPath, '$1[REDACTED]')
+    .replace(fileUrl, '[REDACTED]')
+    .replace(localPath, '[REDACTED]')
     .replace(ipAddress, (address) =>
-      loopback.test(address) ? address : '[ip]',
+      loopback.test(address) ? address : '[REDACTED]',
     )
 }
 
