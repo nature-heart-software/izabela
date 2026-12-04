@@ -13,6 +13,8 @@ export class WebSocketSessionManager {
   private pending = new Map<string, Promise<WebSocketSession | null>>()
   private cancelPending = new Set<() => void>()
   private stopped = false
+  // A background refresh only reports the first failure of an outage.
+  private failing = false
   private timers: ReturnType<typeof setInterval>[] = []
   private readonly factory: () => Promise<WebSocket>
   private readonly sessionMaxAge: number
@@ -38,15 +40,15 @@ export class WebSocketSessionManager {
     this.ready = this.refresh('primary')
     this.timers.push(
       setInterval(() => {
-        void this.refresh('primary')
+        void this.refresh('primary', true)
       }, sessionMaxAge),
     )
     const stagger = setTimeout(() => {
       if (this.stopped) return
-      void this.refresh('secondary')
+      void this.refresh('secondary', true)
       this.timers.push(
         setInterval(() => {
-          void this.refresh('secondary')
+          void this.refresh('secondary', true)
         }, sessionMaxAge),
       )
     }, sessionMaxAge / 2)
@@ -74,8 +76,14 @@ export class WebSocketSessionManager {
     return this.getActiveSession() || this.refresh('primary')
   }
 
+  /**
+   * `background` refreshes run on idle timers: while the same outage persists they
+   * stay silent instead of reporting on every interval. Engine start and turns that
+   * need a session always report.
+   */
   private refresh(
     slot: 'primary' | 'secondary',
+    background = false,
   ): Promise<WebSocketSession | null> {
     if (this.stopped) return Promise.resolve(null)
     const existing = this.pending.get(slot)
@@ -87,6 +95,7 @@ export class WebSocketSessionManager {
           session.socket.close()
           return null
         }
+        this.failing = false
         const previous = this[slot]
         this[slot] = session
         if (previous) {
@@ -97,7 +106,9 @@ export class WebSocketSessionManager {
         return session
       })
       .catch((error) => {
-        if (!this.stopped) this.onError?.(error)
+        if (!this.stopped && !(background && this.failing))
+          this.onError?.(error)
+        if (!this.stopped) this.failing = true
         if (!this.stopped)
           console.error(
             'Unable to establish transcription session:',
@@ -136,7 +147,13 @@ export class WebSocketSessionManager {
       const onError = (error: Error) => finish(error)
       const cancel = () => finish(new Error('Transcription session stopped'))
       const timeout = setTimeout(
-        () => finish(new Error('Transcription connection timed out')),
+        () =>
+          finish(
+            // A connection timeout, so it is reported with connection guidance.
+            Object.assign(new Error('Transcription connection timed out'), {
+              code: 'ETIMEDOUT',
+            }),
+          ),
         this.connectionTimeout,
       )
       this.cancelPending.add(cancel)

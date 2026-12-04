@@ -9,6 +9,24 @@ import { PassThrough } from 'stream'
 import { reportProviderError } from '@/features/session-errors/report'
 import { describeErrorForLog } from '../../../features/session-errors/log'
 
+/**
+ * The SDK replaces a failed WebSocket connection with a bare "WebSocket connection
+ * error" whose event carries no detail (the `websocket` client drops the cause).
+ * Keep a cause if one is ever attached; otherwise say which service was unreachable.
+ */
+function describeStreamError(error: any) {
+  if (error?.name !== 'WebSocket connection error') return error
+  const cause = [error.cause, error.event?.error].find(
+    (value) => typeof value?.code === 'string' && value.code,
+  )
+  return {
+    code: 'ERR_NETWORK',
+    message: `Could not reach IBM Watson speech recognition${
+      cause ? ` (${cause.code})` : ''
+    }. Check the service URL and your connection.`,
+  }
+}
+
 export default ({ useRecording }: any) => {
   if (!engine.hasCredentials()) return
   const { apiKey, url } = engine.getCredentials()
@@ -66,7 +84,7 @@ export default ({ useRecording }: any) => {
           if (result?.final)
             turn.finish(result.alternatives?.[0]?.transcript || '')
         })
-        stream.on('error', (error) => turn.fail(error))
+        stream.on('error', (error) => turn.fail(describeStreamError(error)))
         stream.on('close', () => turn.finish())
         stream.on('end', () => turn.finish())
         audio.on('data', (chunk) => stream?.write(chunk))

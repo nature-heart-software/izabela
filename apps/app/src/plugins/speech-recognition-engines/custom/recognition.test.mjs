@@ -45,3 +45,61 @@ test('custom recognition reports connection failures and disconnects silently on
   assert.equal(errors.length, 1)
   assert.equal(closed, 1)
 })
+
+test('custom recognition reports each local server outage once, as a connection failure', () => {
+  const errors = []
+  const socket = new EventEmitter()
+  socket.disconnect = () => {}
+  const base = new URL('../../../', import.meta.url)
+  const { classifyProviderError, getProviderErrorMessage } = loadTypescript(
+    fileURLToPath(new URL('features/session-errors/report.ts', base)),
+    { './index': {} },
+  )
+  const create = loadTypescript(
+    fileURLToPath(new URL('./recognition.node.ts', import.meta.url)),
+    {
+      '@/features/settings/store': { useSettingsStore: () => ({}) },
+      '@/features/session-errors/report': {
+        reportProviderError: (error) => errors.push(error),
+      },
+      'socket.io-client': () => socket,
+      './register.node.ts': { hasCredentials: () => true },
+    },
+  ).default
+  const engine = create({})
+  // engine.io's Node XHR polling: status 0, the socket error on the request.
+  const pollError = () =>
+    Object.assign(Error('xhr poll error'), {
+      type: 'TransportError',
+      description: 0,
+      context: {
+        statusText: Object.assign(Error('connect ECONNREFUSED'), {
+          code: 'ECONNREFUSED',
+        }),
+      },
+    })
+  for (let attempt = 0; attempt < 5; attempt++)
+    socket.emit('connect_error', pollError())
+  assert.equal(errors.length, 1, 'reconnect attempts do not report again')
+  assert.equal(classifyProviderError(errors[0]), 'connection')
+  assert.equal(
+    getProviderErrorMessage(errors[0]),
+    'Could not connect to the local speech recognition server (ECONNREFUSED).',
+  )
+  socket.emit('connect')
+  socket.emit(
+    'connect_error',
+    Object.assign(Error('websocket error'), {
+      type: 'TransportError',
+      description: { message: 'opaque event' },
+    }),
+  )
+  socket.emit('connect_error', pollError())
+  assert.equal(errors.length, 2, 'a new outage after reconnecting reports')
+  assert.equal(classifyProviderError(errors[1]), 'connection')
+  assert.equal(
+    getProviderErrorMessage(errors[1]),
+    'Could not connect to the local speech recognition server.',
+  )
+  engine.cleanup()
+})

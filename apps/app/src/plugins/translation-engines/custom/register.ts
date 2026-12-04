@@ -5,6 +5,7 @@ import { store } from './store.ts'
 import { defineAsyncComponent } from 'vue'
 import axios from 'axios'
 import { TranslationEngine } from '@/modules/translation-engine-manager/types.ts'
+import { getEndpointUrl } from './endpoint'
 
 const getCredentials: TranslationEngine['getCredentials'] = () => ({
   apiKey:
@@ -35,10 +36,11 @@ translationEngineManager.registerEngine(ENGINE_ID, {
     const { translateFrom, translateTo } = getTranslationOptions(voiceLanguage)
     const { endpoint, apiKey } = getCredentials()
     try {
+      // Translation only runs when the user enabled it with this engine, so a
+      // missing endpoint is reported (as a fixed message) rather than leaving
+      // every message silently untranslated.
       const { data } = await axios.post<string>(
-        `${
-          endpoint.endsWith('/') ? endpoint.slice(0, -1) : endpoint
-        }/translate`,
+        getEndpointUrl(endpoint, 'translate'),
         {
           credentials: {
             apiKey,

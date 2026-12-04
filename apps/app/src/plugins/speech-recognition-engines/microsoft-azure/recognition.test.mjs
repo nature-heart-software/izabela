@@ -234,7 +234,9 @@ test('Azure 1.53: the result timeout reports once even though AudioConfig.close(
   assert.equal(f.timers[0].delay, 60000)
   assert.doesNotThrow(() => f.timers[0].callback())
   assert.equal(f.entries.length, 1)
-  assert.equal(f.entries[0].category, 'connection')
+  // No result is not evidence of a connection problem.
+  assert.equal(f.entries[0].category, 'other')
+  assert.equal(f.entries[0].message, 'No transcription was received.')
   assert.deepEqual(f.transcripts, [''])
   assertCleanedUp(f)
 })

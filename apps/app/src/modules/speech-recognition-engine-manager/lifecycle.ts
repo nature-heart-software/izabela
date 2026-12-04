@@ -1,3 +1,16 @@
+/**
+ * The provider neither returned a result nor reported a failure after the input
+ * ended. Connections that fail report their own error and end the turn first, and a
+ * healthy provider answers silence with an empty final result, so this is not a
+ * connection problem; it is still reported because the user's speech was lost.
+ */
+export class NoTranscriptionError extends Error {
+  name = 'NoTranscriptionError'
+  constructor() {
+    super('No transcription was received.')
+  }
+}
+
 /** Owns a recognition turn until a result, failure, timeout, or engine teardown. */
 export function createRecognitionLifecycle(
   resultTimeout = 60000,
@@ -40,7 +53,7 @@ export function createRecognitionLifecycle(
           if (ended || inputEnded) return
           inputEnded = true
           timer = setTimeout(
-            () => fail({ code: 'ETIMEDOUT' }, 'timeout'),
+            () => fail(new NoTranscriptionError(), 'timeout'),
             resultTimeout,
           )
           try {

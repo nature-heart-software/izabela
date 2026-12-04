@@ -226,8 +226,9 @@ test('a reported provider failure becomes safe session history and clear empties
 
 test('remove closes one session error and ignores unknown or invalid ids', async () => {
   const f = fixture()
+  // Distinct messages: identical repeats are de-duplicated.
   for (const code of ['ECONNRESET', 'ENOTFOUND', 'ETIMEDOUT'])
-    await f.report(Object.assign(Error('private'), { code }), 'speech')
+    await f.report(Object.assign(Error(`private ${code}`), { code }), 'speech')
   const [first, second, third] = f.main.read().entries
   const revision = f.store.revision
   await f.main.remove(second.id)
@@ -618,4 +619,212 @@ test('paths and IP addresses are removed before a renderer report crosses IPC', 
     sent[0].message,
     "ENOENT: no such file or directory, open '[REDACTED]' from [REDACTED]",
   )
+})
+
+test('an identical error within the repeat window is not added again, while different or later ones are', () => {
+  const f = fixture()
+  const error = {
+    category: 'connection',
+    operation: 'speech-recognition',
+    provider: 'openai-speech-recognition',
+    message: 'Transcription connection timed out',
+  }
+  f.main.report(error)
+  f.main.report({ ...error })
+  assert.equal(f.store.entries.length, 1, 'identical repeat is dropped')
+  const revision = f.store.revision
+  for (const change of [
+    { category: 'other' },
+    { operation: 'translation' },
+    { provider: 'ibm-watson-speech-recognition' },
+    { message: 'Another failure' },
+  ]) {
+    f.main.report({ ...error, ...change })
+    for (const [key, value] of Object.entries(change))
+      assert.equal(f.store.entries.at(-1)[key], value, key)
+  }
+  assert.equal(f.store.entries.length, 5, 'every different error is added')
+  assert.equal(f.store.revision, revision + 4)
+  // Only the most recent entry is compared: the original error after another one shows again.
+  f.main.report(error)
+  assert.equal(f.store.entries.length, 6)
+  f.main.report(error)
+  assert.equal(f.store.entries.length, 6)
+})
+
+test('the same error is added again once the repeat window has passed', () => {
+  const f = fixture()
+  const error = { category: 'other', operation: 'speech', provider: 'x' }
+  f.main.report(error)
+  const last = f.store.entries[0]
+  f.store.$patch({
+    entries: [
+      {
+        ...last,
+        createdAt: new Date(
+          Date.now() - f.mainModule.REPEAT_WINDOW - 1,
+        ).toISOString(),
+      },
+    ],
+  })
+  f.main.report(error)
+  assert.equal(f.store.entries.length, 2)
+  f.main.report(error)
+  assert.equal(f.store.entries.length, 2, 'the new entry starts a new window')
+})
+
+test('a cleared or removed error is not treated as on screen', () => {
+  const f = fixture()
+  const error = { category: 'other', operation: 'speech', message: 'Failed' }
+  f.main.report(error)
+  f.main.clear()
+  f.main.report(error)
+  assert.equal(f.store.entries.length, 1)
+  f.main.remove(f.store.entries[0].id)
+  f.main.report(error)
+  assert.equal(f.store.entries.length, 1)
+})
+
+test('ElevenLabs SDK errors show the provider detail instead of the raw response body', async () => {
+  // Same shape as @elevenlabs/elevenlabs-js ElevenLabsError (loading the SDK is slow).
+  class ElevenLabsError extends Error {
+    constructor({ statusCode, body }) {
+      super(
+        `Status code: ${statusCode}
+Body: ${JSON.stringify(body, null, 2)}`,
+      )
+      this.name = 'ElevenLabsError'
+      this.statusCode = statusCode
+      this.body = body
+    }
+  }
+  const f = fixture()
+  await f.report(
+    new ElevenLabsError({
+      statusCode: 401,
+      body: {
+        detail: { status: 'invalid_api_key', message: 'Invalid API key' },
+      },
+    }),
+    'speech-recognition',
+    'elevenlabs-speech-recognition',
+  )
+  assert.equal(f.store.entries[0].message, 'Invalid API key')
+  assert.equal(f.store.entries[0].category, 'other')
+  // FastAPI-style string details are read the same way.
+  await f.report(
+    new ElevenLabsError({ statusCode: 400, body: { detail: 'Bad audio' } }),
+    'speech-recognition',
+    'elevenlabs-speech-recognition',
+  )
+  assert.equal(f.store.entries[1].message, 'Bad audio')
+})
+
+test('transport errors carrying a connection cause are connection failures', async () => {
+  const f = fixture()
+  // engine.io's TransportError keeps the socket failure in `description`.
+  await f.report(
+    Object.assign(Error('websocket error'), {
+      type: 'TransportError',
+      description: Object.assign(Error('connect ECONNREFUSED'), {
+        code: 'ECONNREFUSED',
+      }),
+    }),
+    'speech-recognition',
+    'custom',
+  )
+  assert.equal(f.store.entries[0].category, 'connection')
+})
+
+// What the renderer receives from the local API server (apps/app-server
+// handleError) for speech engines: fetchApi throws an Error carrying the JSON
+// body as response.data; the voice lists use axios, which adds its own wrapper.
+function fromLocalServer(data, transport = 'fetch') {
+  return transport === 'fetch'
+    ? Object.assign(
+        new Error(
+          typeof data.error === 'string'
+            ? data.error
+            : 'HTTP error! Status: 500',
+        ),
+        { status: 500, response: { status: 500, data } },
+      )
+    : Object.assign(new Error('Request failed with status code 500'), {
+        name: 'AxiosError',
+        code: 'ERR_BAD_RESPONSE',
+        config: { headers: { Authorization: 'Bearer LEAKCHECK-tts-7f3a9c' } },
+        response: { status: 500, data },
+      })
+}
+
+test('speech: no-network failures forwarded by the local API server are connection failures (ElevenLabs, OpenAI)', async () => {
+  for (const transport of ['fetch', 'axios'])
+    for (const [provider, data] of [
+      ['elevenlabs', { error: 'fetch failed', code: 'ENOTFOUND' }],
+      ['openai', { error: 'Connection error.', code: 'ENOTFOUND' }],
+      ['openai', { error: 'Connection error.', code: 'ECONNREFUSED' }],
+      [
+        'elevenlabs',
+        { error: 'fetch failed', code: 'UND_ERR_CONNECT_TIMEOUT' },
+      ],
+    ]) {
+      const f = fixture()
+      await f.report(fromLocalServer(data, transport), 'speech', provider)
+      const [entry] = f.store.entries
+      assert.equal(entry.category, 'connection', `${provider} ${transport}`)
+      // Wrapper text only: the toast shows the connection fallback instead.
+      assert.equal(entry.message, undefined, `${provider} ${transport}`)
+    }
+})
+
+test('speech: provider reasons forwarded by the local API server are shown, credentials never', async () => {
+  const marker = 'LEAKCHECK-tts-7f3a9c'
+  for (const [provider, data, message] of [
+    [
+      'google-cloud',
+      {
+        error: 'API key not valid. Please pass a valid API key.',
+        code: 'ERR_BAD_REQUEST',
+        status: 400,
+      },
+      'API key not valid. Please pass a valid API key.',
+    ],
+    [
+      'elevenlabs',
+      { error: 'Invalid API key', status: 401 },
+      'Invalid API key',
+    ],
+    [
+      'openai',
+      {
+        error: `Incorrect API key provided: ${marker}.`,
+        code: 'invalid_api_key',
+        status: 401,
+      },
+      'Incorrect API key provided: [REDACTED].',
+    ],
+    // The server's own reason when the provider gave none.
+    ['elevenlabs', { error: 'Internal server error', status: 502 }, undefined],
+  ]) {
+    for (const transport of ['fetch', 'axios']) {
+      const f = fixture()
+      await f.report(fromLocalServer(data, transport), 'speech', provider, {
+        apiKey: marker,
+      })
+      const [entry] = f.store.entries
+      assert.equal(entry.category, 'other', `${provider} ${transport}`)
+      assert.equal(entry.message, message, `${provider} ${transport}`)
+      assert.ok(!JSON.stringify(f.store.entries).includes(marker))
+    }
+  }
+})
+
+test('speech: a quota status forwarded by the local API server stays a subscription failure', async () => {
+  const f = fixture()
+  await f.report(
+    fromLocalServer({ error: 'Quota exceeded', status: 402 }),
+    'speech',
+    'elevenlabs',
+  )
+  assert.equal(f.store.entries[0].category, 'subscription')
 })

@@ -28,8 +28,10 @@ const subscriptionCodes = new Set([
 const connectionMessage =
   /\b(ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNABORTED)\b/
 // Transport wrappers that say nothing about the provider's actual failure.
+// "Connection error." is the OpenAI SDK's network wrapper; "Internal server error"
+// is the local API server's reason when the provider gave no message.
 const genericMessage =
-  /^(Request failed with status code \d+|HTTP error! Status: \d+|Network Error|Failed to fetch|fetch failed|network error|NetworkError when attempting to fetch resource\.)$/
+  /^(Request failed with status code \d+|HTTP error! Status: \d+|Network Error|Failed to fetch|fetch failed|network error|NetworkError when attempting to fetch resource\.|Connection error\.|Internal server error)$/
 export const MAX_ERROR_MESSAGE_LENGTH = 300
 
 // Local paths name the OS user (C:\Users\<name>, /home/<name>, userData) and are never
@@ -133,6 +135,9 @@ export function getProviderErrorMessage(
       data?.detail?.message,
       data?.detail,
       typeof data === 'string' && !/^\s*</.test(data) ? data : undefined,
+      // SDK errors that keep the parsed response body (ElevenLabsError's
+      // `body.detail.message`) instead of echoing it raw in `message`.
+      value.body?.detail,
       value.error,
       value.message,
       value.cause,
@@ -185,6 +190,8 @@ export function classifyProviderError(
       return 'connection'
     for (const nested of [
       value.cause,
+      // engine.io's TransportError keeps its underlying failure here.
+      value.description,
       value.error,
       value.response?.data?.error,
       // The local API server forwards the provider's `code` and `status` here.

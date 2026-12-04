@@ -62,6 +62,7 @@ export default ({ useRecording }: any) => {
       let ended = false
       let inputEnded = false
       let buffered: Buffer[] = []
+      let audioBytes = 0
       const sendChunk = (chunk: Buffer) => {
         if (ws?.readyState === WebSocket.OPEN)
           ws.send(
@@ -72,7 +73,10 @@ export default ({ useRecording }: any) => {
           )
       }
       const commit = () => {
-        if (!ended && ws?.readyState === WebSocket.OPEN)
+        if (ended) return
+        // A tap released before any audio arrived has nothing to transcribe.
+        if (!audioBytes) turn.finish()
+        else if (ws?.readyState === WebSocket.OPEN)
           ws.send(JSON.stringify({ type: 'input_audio_buffer.commit' }))
       }
       // Capture immediately, including a short turn released while connecting.
@@ -80,6 +84,7 @@ export default ({ useRecording }: any) => {
         useRecording,
         onChunk(chunk: any) {
           if (ended) return
+          audioBytes += chunk?.length || chunk?.byteLength || 0
           if (!ws) buffered.push(Buffer.from(chunk))
           else sendChunk(Buffer.from(chunk))
         },
@@ -108,7 +113,13 @@ export default ({ useRecording }: any) => {
             msg.type === 'conversation.item.input_audio_transcription.completed'
           )
             turn.finish(msg.transcript || '')
-          if (msg.type === 'error') {
+          // A tap shorter than OpenAI's minimum (100 ms) is not a failure.
+          if (
+            msg.type === 'error' &&
+            msg.error?.code === 'input_audio_buffer_commit_empty'
+          )
+            turn.finish()
+          else if (msg.type === 'error') {
             console.error(
               'OpenAI transcription failed:',
               describeErrorForLog(msg.error),

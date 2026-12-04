@@ -25,16 +25,24 @@ export default ({ useRecording }: any) => {
   )
   let credentials: Awaited<ReturnType<typeof getCredentials>> | undefined
   let refreshing: Promise<typeof credentials> | undefined
-  function refreshCredentials() {
+  // The idle refresh timer only reports the first failure of an outage; engine
+  // start and turns that need credentials always report.
+  let failing = false
+  let foreground = false
+  function refreshCredentials(background = false) {
+    // A turn joining a pending idle refresh still needs its failure reported.
+    if (!background) foreground = true
     if (refreshing) return refreshing
     refreshing = getCredentials()
       .then((value) => {
+        failing = false
         if (!lifecycle.stopped) credentials = value
         return value
       })
       .catch((error) => {
-        if (!lifecycle.stopped)
+        if (!lifecycle.stopped && (foreground || !failing))
           reportProviderError(error, 'speech-recognition', ENGINE_ID)
+        failing = true
         console.error(
           'Unable to refresh transcription credentials:',
           describeErrorForLog(error),
@@ -43,11 +51,12 @@ export default ({ useRecording }: any) => {
       })
       .finally(() => {
         refreshing = undefined
+        foreground = false
       })
     return refreshing
   }
   const interval = setInterval(() => {
-    void refreshCredentials()
+    void refreshCredentials(true)
   }, 290 * 1000)
   void refreshCredentials()
   return {

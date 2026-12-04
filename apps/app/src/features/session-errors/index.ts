@@ -17,6 +17,25 @@ export function normalizeErrorMessage(value: unknown): string | undefined {
   return message ? message.slice(0, 300) : undefined
 }
 
+/** Identical errors reported again within this window are already on screen. */
+export const REPEAT_WINDOW = 60 * 1000
+
+// Engine start and the next turn, or a retry loop, often report the same failure.
+// Only the most recent entry is compared, so any different error is still added and
+// a repeat after the window (measured from the entry on screen) shows again.
+function isRepeat(previous: SessionError | undefined, entry: SessionError) {
+  return (
+    !!previous &&
+    previous.category === entry.category &&
+    previous.operation === entry.operation &&
+    previous.provider === entry.provider &&
+    previous.message === entry.message &&
+    // Absolute: a clock set backwards must not hide errors for longer than the window.
+    Math.abs(Date.parse(entry.createdAt) - Date.parse(previous.createdAt)) <
+      REPEAT_WINDOW
+  )
+}
+
 export default {
   report(
     input: Pick<
@@ -43,6 +62,7 @@ export default {
       provider: normalizeProviderId(input?.provider),
       message: normalizeErrorMessage(input?.message),
     }
+    if (isRepeat(store.entries.at(-1), entry)) return
     store.$patch({
       entries: [...store.entries, entry],
       revision,

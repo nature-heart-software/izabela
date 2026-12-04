@@ -102,7 +102,13 @@ for (const provider of [
           ENGINE_NAME,
           electronModuleName: 'Provider',
         },
-        './store.ts': { store: { getProperty: () => 'fixture' } },
+        './store.ts': {
+          store: {
+            // The custom engine only sends requests to an http(s) endpoint.
+            getProperty: (name) =>
+              name === 'endpoint' ? 'https://fixture.invalid' : 'fixture',
+          },
+        },
         axios: { post: fail },
       },
       {
