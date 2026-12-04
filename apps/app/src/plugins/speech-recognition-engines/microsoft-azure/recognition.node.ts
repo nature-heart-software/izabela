@@ -4,6 +4,11 @@ import { createRecognitionLifecycle } from '../../../modules/speech-recognition-
 import engine from './register.node.ts'
 import { ENGINE_ID } from './shared.ts'
 import { reportProviderError } from '@/features/session-errors/report'
+import {
+  closeQuietly,
+  diagnoseConnectionError,
+  onConnectionError,
+} from './connection.node.ts'
 
 export default ({ useRecording }: any) => {
   if (!engine.hasCredentials()) return
@@ -12,7 +17,8 @@ export default ({ useRecording }: any) => {
   const speechConfig = sdk.SpeechConfig.fromSubscription(apiKey, region)
   speechConfig.speechRecognitionLanguage = settingsStore.speechInputLanguage
   const lifecycle = createRecognitionLifecycle(60000, (error) =>
-    reportProviderError(error, 'speech-recognition', ENGINE_ID),
+    // The key is removed exactly even where no engine registry is loaded.
+    reportProviderError(error, 'speech-recognition', ENGINE_ID, { apiKey }),
   )
   return {
     startStream() {
@@ -20,14 +26,25 @@ export default ({ useRecording }: any) => {
       const stream = sdk.AudioInputStream.createPushStream()
       const audioConfig = sdk.AudioConfig.fromStreamInput(stream)
       const recognizer = new sdk.SpeechRecognizer(speechConfig, audioConfig)
+      let detachConnectionError = () => {}
       const turn = lifecycle.create({
         useRecording,
         onChunk: (chunk) => stream.write(chunk),
         onEnded: () => stream.close(),
         cleanup() {
-          recognizer.close()
-          audioConfig.close()
+          detachConnectionError()
+          closeQuietly(recognizer)
+          closeQuietly(audioConfig)
         },
+      })
+      // A rejected key or unreachable region never cancels nor calls back
+      // (SDK 1.53); ask Azure why the websocket failed and end the turn now.
+      detachConnectionError = onConnectionError(recognizer, () => {
+        if (turn.ended) return
+        void diagnoseConnectionError({ apiKey, region }).then(
+          (error) => turn.fail(error),
+          () => turn.fail({ code: 'ERR_NETWORK' }),
+        )
       })
       recognizer.canceled = (_, event) => {
         if (event.reason === sdk.CancellationReason.Error)
@@ -57,8 +74,11 @@ export default ({ useRecording }: any) => {
     stopStream() {},
     cleanup() {
       if (lifecycle.stopped) return
-      lifecycle.stop()
-      speechConfig.close()
+      try {
+        lifecycle.stop()
+      } finally {
+        closeQuietly(speechConfig)
+      }
     },
   }
 }

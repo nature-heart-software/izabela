@@ -65,6 +65,9 @@ export function createRecognitionLifecycle(
         recording.stopPumping()
         try {
           cleanup?.(reason)
+        } catch {
+          // A failing SDK disposal must not hide the turn's error or abort
+          // engine teardown; the turn has already ended either way.
         } finally {
           complete()
         }

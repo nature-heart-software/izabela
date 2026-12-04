@@ -39,6 +39,10 @@ module.exports = function loadTypescript(
       },
       URL,
       Response,
+      // Standard runtime globals app code may use (e.g. request timeouts).
+      AbortController,
+      setTimeout,
+      clearTimeout,
       __importMetaEnv: {},
       ...globals,
     },

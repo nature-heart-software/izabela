@@ -22,7 +22,13 @@ function registration(kind, provider, mocks, globals = {}) {
     }[name] ?? false)
   const store = { getProperty }
   mocks['./store'] = mocks['./store.ts'] = { store, getProperty }
-  return loadTypescript(filename, mocks, globals).engine
+  // Renderer globals engines may use to bound their requests.
+  return loadTypescript(filename, mocks, {
+    AbortController,
+    setTimeout,
+    clearTimeout,
+    ...globals,
+  }).engine
 }
 for (const provider of [
   'amazon-polly',
