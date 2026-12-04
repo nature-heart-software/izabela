@@ -256,7 +256,7 @@ it('shows new session errors as dismissible Ark toasts without stealing editor f
       provide: {
         theme: ui.themes.get('dark'),
         'router-overlay': Vue.ref(portal),
-       [ui.PORTAL_TARGET]: document.body,
+        [ui.PORTAL_TARGET]: document.body,
         [ui.PORTAL_TARGET]: document.body,
       },
     },
