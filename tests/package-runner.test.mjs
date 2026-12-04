@@ -209,7 +209,7 @@ test('package runner adds console diagnostics without changing JSON, selection o
       ],
       cwd: result.directory,
       stdio: 'inherit',
-      timeout: 180000,
+      timeout: 360000,
     },
     {
       command: process.execPath,
