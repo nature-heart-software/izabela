@@ -32,7 +32,9 @@ const onElementChange = (element: Element, callback: () => any) => {
   }
 }
 
-const updateHitboxes = () => {
+// Also call this after moving a tracked element through an ancestor's style:
+// its own attributes stay unchanged, so its observers don't fire.
+export const updateHitboxes = () => {
   trackedElements.forEach(({ update }) => update())
 }
 

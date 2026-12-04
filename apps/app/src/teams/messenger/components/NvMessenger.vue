@@ -134,6 +134,7 @@ import throttle from 'lodash/throttle'
 import { isGameOverlay } from '@/consts.ts'
 import { Popover, usePopover } from '@ark-ui/vue'
 import { getTabStops } from '@/utils/focus'
+import { updateHitboxes } from '@/modules/vue-hitboxes'
 
 const routerOverlay = inject<Ref<HTMLElement | undefined>>('router-overlay')
 // import gsap from 'gsap'
@@ -360,13 +361,33 @@ function onHandlePointerDown(event: PointerEvent) {
     active.blur()
 }
 
+// The routed panel lives in router-overlay, outside the moveable target. Give
+// the overlay the messenger's transform so the panel follows the drag rigidly
+// with a compositor-only change. Repositioning the popover instead rewrites
+// its --x/--y variables on every pointer move, restyling the whole panel
+// subtree each frame. Ark's autoUpdate still handles flip/shift near edges.
+const setOverlayTransform = (transform: string) => {
+  const overlay = routerOverlay?.value
+  if (!overlay || overlay.style.transform === transform) return
+  overlay.style.transform = transform
+  if (popover.value.open) updateHitboxes()
+}
+watch(
+  () => routerOverlay?.value,
+  () => {
+    const target = moveableTarget.value?.$el as HTMLElement | undefined
+    setOverlayTransform(target?.style.transform || props.transform || '')
+  },
+  { immediate: true, flush: 'post' },
+)
+
 const onDrag = (event: any) => {
   const { target, transform } = event
   target.style.transform = transform
+  setOverlayTransform(transform)
   if (!isGameOverlay) {
     savePosition(event)
   }
-  if (popover.value.open) popover.value.reposition()
 }
 // watch(() => messengerWindowStore.isShown, (isShown) => {
 //   console.log(gsap.getProperty(messenger.value, 'y'))
@@ -518,7 +539,10 @@ onMounted(() => {
       moveableTargetEl.style.minHeight = `${props.minHeight}px`
     if (props.maxHeight)
       moveableTargetEl.style.maxHeight = `${props.maxHeight}px`
-    if (props.transform) moveableTargetEl.style.transform = props.transform
+    if (props.transform) {
+      moveableTargetEl.style.transform = props.transform
+      setOverlayTransform(props.transform)
+    }
   }
   moveable.value.updateTarget()
 
