@@ -60,6 +60,7 @@ function fixture(options = {}) {
       else this.on(name, listener)
     }
     appendBuffer(chunk) {
+      if (options.appendError) throw options.appendError
       this.appended.push(chunk)
       this.updating = true
       setTimeout(() => {
@@ -107,10 +108,13 @@ function fixture(options = {}) {
         },
       },
       '@/modules/speech-engine-manager': {
-        getEngineById: () => ({
-          getUseCacheOnEveryRequest: () => false,
-          synthesizeSpeech: () => synthesis,
-        }),
+        getEngineById: () =>
+          options.noEngine
+            ? undefined
+            : {
+                getUseCacheOnEveryRequest: () => false,
+                synthesizeSpeech: options.synthesizeSpeech || (() => synthesis),
+              },
       },
       '@/utils/media-devices': {
         getMediaDeviceByLabel: async (label) =>
@@ -137,18 +141,19 @@ function fixture(options = {}) {
               throw Object.assign(Error('cache unavailable'), {
                 code: options.cacheError,
               })
-            return null
+            return options.cachedAudio || null
           },
         },
       },
-      URL: {
+      // The real URL constructor, with tracked object URLs.
+      URL: Object.assign(class extends URL {}, {
         createObjectURL: () => {
           const url = 'blob:' + urls.size
           urls.add(url)
           return url
         },
         revokeObjectURL: (url) => urls.delete(url),
-      },
+      }),
       fetch: options.fetch,
       console: { error() {} },
     },
@@ -732,7 +737,7 @@ test("an output device SourceBuffer error reports that output element's MediaErr
   assert.equal(pipeline.entries[0].category, 'connection')
 })
 
-test('endOfStream failing in the deferred updateend listener is reported once', async () => {
+test('endOfStream failing in the deferred updateend listener ends the message once without a session error', async () => {
   const failure = Object.assign(Error('endOfStream failed'), {
     name: 'InvalidStateError',
   })
@@ -746,10 +751,9 @@ test('endOfStream failing in the deferred updateend listener is reported once', 
   assert.equal(f.reportedErrors.length, 0)
   buffer.updating = false
   assert.doesNotThrow(() => buffer.emit('updateend'))
-  assert.equal(f.reportedErrors.length, 1)
-  assert.equal(f.reportedErrors[0][0], failure)
+  // InvalidStateError is the MediaSource's state, not a provider failure.
   await flush()
-  assert.equal(f.reportedErrors.length, 1)
+  assert.equal(f.reportedErrors.length, 0)
   assert.deepEqual(f.events, ['error'])
 })
 
@@ -764,4 +768,224 @@ test('a message finished before the deferred updateend never ends the stream or 
   await flush()
   assert.equal(source.endings, 0)
   assert.equal(f.reportedErrors.length, 0)
+})
+
+// Session errors cover provider and network failures only: local failures
+// still end the message (error event, rejected callers) but are not reported.
+async function assertEndsWithoutReport(f, pending = f.message.isReady()) {
+  await assert.rejects(pending)
+  await flush()
+  assert.deepEqual(f.events, ['error'])
+  assert.equal(f.reportedErrors.length, 0)
+}
+
+test('a missing engine ends the message without a session error', async () => {
+  const f = fixture({ noEngine: true })
+  await assertEndsWithoutReport(f)
+  const manual = fixture({ noEngine: true, disableAutoplay: true })
+  await assert.rejects(
+    manual.message.downloadAudioAndBlobify(),
+    /Selected engine was not found/,
+  )
+  assert.deepEqual(manual.events, ['error'])
+  assert.equal(manual.reportedErrors.length, 0)
+})
+
+test('unavailable selected outputs end the message without a session error', async () => {
+  for (const options of [{ missing: true }, { sinkError: true }]) {
+    const f = fixture({
+      outputs: ['headset'],
+      defaultOutput: false,
+      ...options,
+    })
+    f.supply(new Blob(['audio']))
+    await assertEndsWithoutReport(f)
+  }
+})
+
+test('a synchronous engine failure is local and not reported', async () => {
+  const f = fixture({
+    synthesizeSpeech: () => {
+      throw TypeError(
+        "Cannot read properties of undefined (reading 'endsWith')",
+      )
+    },
+  })
+  await assertEndsWithoutReport(f)
+})
+
+test('a failed cached audio read ends the message without a session error', async () => {
+  const f = fixture({
+    cachedAudio: 'file:///cache/clip.wav',
+    fetch: async () => {
+      throw TypeError('Failed to fetch')
+    },
+  })
+  await assertEndsWithoutReport(f)
+})
+
+for (const name of ['NotAllowedError', 'AbortError', 'NotSupportedError'])
+  test(`a play() ${name} without a MediaError still rejects and ends the message without a session error`, async () => {
+    const f = fixture()
+    f.supply(new Blob(['audio']))
+    await f.message.isReady()
+    const failure = Object.assign(Error(`play() ${name}`), { name })
+    f.audios[0].failure = failure
+    await assert.rejects(f.message.play(), failure)
+    assert.deepEqual(f.events, ['error'])
+    assert.equal(f.reportedErrors.length, 0)
+    // The message is finished: a later media event does not report.
+    f.audios[0].emit('error', { type: 'error' })
+    assert.equal(f.reportedErrors.length, 0)
+  })
+
+test("a play() rejection on audio that failed to load reports the element's MediaError once", async () => {
+  const pipeline = realReport()
+  const f = fixture({ outputs: ['headset'], report: pipeline.report })
+  f.supply(new Blob(['audio']))
+  await f.message.isReady()
+  f.audios[1].error = { code: 4, message: chromiumMessages[4] }
+  f.audios[1].failure = Object.assign(Error('no supported source'), {
+    name: 'NotSupportedError',
+  })
+  await assert.rejects(f.message.play(), /no supported source/)
+  f.audios[1].emit('error', { type: 'error' })
+  assert.deepEqual(f.events, ['error'])
+  assert.equal(pipeline.entries.length, 1)
+  assert.equal(
+    pipeline.entries[0].message,
+    "The provider returned audio that can't be played.",
+  )
+})
+
+test('a SourceBuffer appendBuffer failure is local and not reported', async () => {
+  const failure = Object.assign(Error('appendBuffer failed'), {
+    name: 'QuotaExceededError',
+  })
+  const { f } = await streamingFixture({ appendError: failure })
+  assert.deepEqual(f.events, ['error'])
+  assert.equal(f.reportedErrors.length, 0)
+})
+
+test('a synthesis connection failure is reported once as a connection error', async () => {
+  const pipeline = realReport()
+  const f = fixture({ report: pipeline.report })
+  f.fail(
+    Object.assign(Error('connect ECONNREFUSED 127.0.0.1:7070'), {
+      code: 'ECONNREFUSED',
+    }),
+  )
+  await assert.rejects(f.message.isReady())
+  await flush()
+  assert.deepEqual(f.events, ['error'])
+  assert.equal(pipeline.entries.length, 1)
+  assert.equal(pipeline.entries[0].category, 'connection')
+})
+
+test('an external audio URL that cannot be reached is reported once', async () => {
+  const pipeline = realReport()
+  const f = fixture({
+    engine: 'external-audio',
+    payload: { url: secretUrl },
+    report: pipeline.report,
+    fetch: async () => {
+      throw TypeError('Failed to fetch')
+    },
+  })
+  await assert.rejects(f.message.isReady())
+  assert.deepEqual(f.events, ['error'])
+  assert.equal(pipeline.entries.length, 1)
+  assert.equal(pipeline.entries[0].category, 'connection')
+})
+
+// A provider response whose body stream drops mid-download.
+function droppedBody(type) {
+  return new Response(
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2, 3]))
+        controller.error(TypeError('network error'))
+      },
+    }),
+    { status: 200, headers: { 'Content-Type': type } },
+  )
+}
+
+test('a dropped provider body is reported once as a connection error', async () => {
+  for (const manual of [false, true]) {
+    const pipeline = realReport()
+    const f = fixture({ report: pipeline.report, disableAutoplay: manual })
+    f.supply(droppedBody('audio/wav'))
+    if (manual) await assert.rejects(f.message.downloadAudioAndBlobify())
+    else await assert.rejects(f.message.isReady())
+    await flush()
+    assert.deepEqual(f.events, ['error'])
+    assert.equal(f.reportedErrors.length, 1)
+    assert.equal(pipeline.entries[0].category, 'connection')
+  }
+})
+
+test('a dropped streamed body is reported once as a connection error', async () => {
+  const pipeline = realReport()
+  const f = fixture({ report: pipeline.report })
+  f.supply(droppedBody('audio/mpeg'))
+  await f.message.isReady()
+  f.mediaSources.at(-1).emit('sourceopen')
+  await flush()
+  assert.deepEqual(f.events, ['error'])
+  assert.equal(f.reportedErrors.length, 1)
+  assert.equal(pipeline.entries[0].category, 'connection')
+})
+
+// Fetch's own TypeError for these echoes the URL, including any key in it.
+for (const url of [
+  'not a url?api_key=SECRETKEY123',
+  'audio/clip.mp3?api_key=SECRETKEY123',
+  'https://user:SECRETKEY123@audio.example.com/clip.mp3',
+  'data:audio/mpeg;base64,%%%?api_key=SECRETKEY123',
+])
+  test(`an external audio URL that is not a valid remote URL (${url.slice(
+    0,
+    12,
+  )}…) ends the message without a session error`, async () => {
+    const pipeline = realReport()
+    const requested = []
+    const f = fixture({
+      engine: 'external-audio',
+      payload: { url },
+      report: pipeline.report,
+      fetch: async (value) => {
+        requested.push(value)
+        throw TypeError(`Failed to parse URL from ${value}`)
+      },
+    })
+    await assert.rejects(f.message.isReady(), /Failed to parse URL/)
+    await flush()
+    // The fetch is still attempted and the message ends exactly as before.
+    assert.deepEqual(requested, [url])
+    assert.equal(f.audios[0].loads, 0)
+    assert.deepEqual(f.events, ['error'])
+    assert.equal(f.reportedErrors.length, 0)
+    assert.equal(pipeline.entries.length, 0)
+  })
+
+test('an unreachable but valid external audio URL is still reported without the URL', async () => {
+  const pipeline = realReport()
+  const f = fixture({
+    engine: 'external-audio',
+    payload: { url: secretUrl },
+    report: pipeline.report,
+    fetch: async () => {
+      throw TypeError('Failed to fetch')
+    },
+  })
+  await assert.rejects(f.message.isReady())
+  await flush()
+  assert.deepEqual(f.events, ['error'])
+  assert.equal(pipeline.entries.length, 1)
+  assert.equal(pipeline.entries[0].category, 'connection')
+  assert.doesNotMatch(
+    JSON.stringify(pipeline.entries),
+    /SECRETKEY123|audio\.example\.com/,
+  )
 })
