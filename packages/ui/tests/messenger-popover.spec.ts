@@ -37,6 +37,7 @@ async function fixture() {
   const patches = vi.fn()
   const reposition = vi.fn()
   const requests = vi.fn()
+  const updateHitboxes = vi.fn()
   const Div = Vue.defineComponent({
     inheritAttrs: true,
     setup:
@@ -116,6 +117,7 @@ async function fixture() {
     },
     '@/styled-system/css': { css: () => '' },
     '@/utils/focus': { getTabStops },
+    '@/modules/vue-hitboxes': { updateHitboxes },
     '@packages/ui': {
       NvCard: Div,
       NvGroup: Div,
@@ -202,6 +204,7 @@ async function fixture() {
     patches,
     reposition,
     requests,
+    updateHitboxes,
     mounts: () => mounts,
     Moveable,
   }
@@ -453,8 +456,12 @@ describe('messenger routed popover', () => {
     expect(f.messenger.isViewShown.value).toBe(true)
   })
 
-  it('uses the real hook reposition API after anchor dragging', async () => {
+  it('moves the routed panel with the anchor without repositioning per drag', async () => {
     const f = await fixture()
+    expect(
+      f.portal.style.transform,
+      'router-overlay must start at the restored messenger position',
+    ).toBe('translate(100px, 400px)')
     await f.messenger.navigateTo({ name: 'settings' })
     await flushPromises()
     const target = f.wrapper.get<HTMLElement>('#moveable').element
@@ -463,7 +470,10 @@ describe('messenger routed popover', () => {
       transform: 'translate(180px, 440px)',
     })
     expect(target.style.transform).toBe('translate(180px, 440px)')
-    expect(f.reposition).toHaveBeenCalledTimes(1)
+    expect(f.portal.style.transform).toBe('translate(180px, 440px)')
+    expect(f.updateHitboxes).toHaveBeenCalledTimes(1)
+    // Per-move repositioning restyles the whole panel subtree every frame.
+    expect(f.reposition).not.toHaveBeenCalled()
   })
 
   it('focuses Close on opening while keeping manual dismissal and navigation buttons', async () => {
