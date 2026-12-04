@@ -1,4 +1,5 @@
 import { reportProviderError } from '@/features/session-errors/report'
+import { describeErrorForLog } from '../../../features/session-errors/log'
 import { useSettingsStore } from '@/features/settings/store'
 import speech from '@google-cloud/speech'
 import { createRecognitionLifecycle } from '../../../modules/speech-recognition-engine-manager/lifecycle'
@@ -51,7 +52,12 @@ export default ({ useRecording, sampleRateHertz }: any) => {
     cleanup() {
       if (lifecycle.stopped) return
       lifecycle.stop()
-      Promise.resolve(client.close()).catch(console.error)
+      Promise.resolve(client.close()).catch((error) =>
+        console.error(
+          'Unable to close the speech client:',
+          describeErrorForLog(error),
+        ),
+      )
     },
   }
 }

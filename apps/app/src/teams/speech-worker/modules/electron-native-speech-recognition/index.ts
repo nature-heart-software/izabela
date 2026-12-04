@@ -11,6 +11,7 @@ import { Deferred } from '@packages/toolbox'
 import { ipcMain } from 'electron-postman'
 import speechRecognitionEngineManager from '@/modules/speech-recognition-engine-manager'
 import { reportProviderError } from '@/features/session-errors/report'
+import { describeErrorForLog } from '../../../../features/session-errors/log'
 
 export default () => {
   console.log('Starting native speech recognition...')
@@ -164,7 +165,10 @@ export default () => {
                 'speech-recognition',
                 selectedEngine?.id,
               )
-            console.error('Unable to start speech recognition', error)
+            console.error(
+              'Unable to start speech recognition:',
+              describeErrorForLog(error),
+            )
           })
       } else {
         speechRecognitionEngine?.stopStream?.()

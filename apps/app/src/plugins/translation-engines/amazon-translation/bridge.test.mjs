@@ -22,12 +22,15 @@ function bridge({
   const requests = []
   const pools = []
   const errors = []
+  const reported = []
   const clients = []
   let destroyed = 0
   loadTypescript(
     fileURLToPath(new URL('./bridge.ts', import.meta.url)),
     {
-      '@/features/session-errors/report': { reportProviderError() {} },
+      '@/features/session-errors/report': {
+        reportProviderError: (...args) => reported.push(args),
+      },
       '@packages/electron-bridger': {
         bridge: {
           register(entries) {
@@ -87,6 +90,7 @@ function bridge({
     requests,
     pools,
     errors,
+    reported,
     clients,
     get destroyed() {
       return destroyed
@@ -133,14 +137,17 @@ test('Amazon Translate explicit languages are serialized unchanged', async () =>
   assert.equal(JSON.parse(state.requests[0].body).TargetLanguageCode, 'fr')
 })
 
-test('Amazon Translate service failures retain the message and report why translation failed', async () => {
+test('Amazon Translate service failures report the message and log only its identifiers', async () => {
   const state = bridge({
     statusCode: 400,
     body: { __type: 'AccessDeniedException', message: 'Translation denied' },
   })
   assert.equal(await state.translate(input), input.text)
-  assert.equal(state.errors.length, 1)
-  assert.match(state.errors[0][1].message, /Translation denied/)
+  assert.equal(state.reported.length, 1)
+  assert.match(state.reported[0][0].message, /Translation denied/)
+  assert.deepEqual(state.errors, [
+    ['Amazon Translate failed:', 'AccessDeniedException status=400'],
+  ])
   assert.equal(state.destroyed, 1)
 })
 
@@ -152,4 +159,42 @@ test('Cognito failures are visible and do not make a translation request', async
   assert.equal(state.requests.length, 0)
   assert.equal(state.errors.length, 1)
   assert.equal(state.clients.length, 0)
+})
+
+test('Amazon Translate failure logs never contain a credential echoed by the provider', async () => {
+  const marker = 'FAKE-CREDENTIAL-MARKER-7f3a'
+  const state = bridge({
+    statusCode: 400,
+    body: {
+      __type: 'ValidationException',
+      message: `Value '${marker}' at 'identityPoolId' failed to satisfy constraint`,
+    },
+  })
+  assert.equal(await state.translate(input), input.text)
+  assert.match(state.reported[0][0].message, new RegExp(marker))
+  assert.equal(state.errors.length, 1)
+  const line = state.errors[0].map(String).join(' ')
+  assert.doesNotMatch(line, new RegExp(marker))
+  assert.equal(line, 'Amazon Translate failed: ValidationException status=400')
+})
+
+test('Cognito credential failures log their name and code without the message', async () => {
+  const marker = 'FAKE-CREDENTIAL-MARKER-91c2'
+  const credentialError = Object.assign(
+    new Error(`Invalid identity pool configuration for ${marker}`),
+    {
+      name: 'InvalidIdentityPoolConfigurationException',
+      code: 'InvalidIdentityPoolConfigurationException',
+      $metadata: { httpStatusCode: 400 },
+    },
+  )
+  const state = bridge({ credentialError })
+  assert.equal(await state.translate(input), input.text)
+  assert.equal(state.reported[0][0], credentialError)
+  const line = state.errors[0].map(String).join(' ')
+  assert.doesNotMatch(line, new RegExp(marker))
+  assert.equal(
+    line,
+    'Amazon Translate failed: InvalidIdentityPoolConfigurationException code=InvalidIdentityPoolConfigurationException status=400',
+  )
 })

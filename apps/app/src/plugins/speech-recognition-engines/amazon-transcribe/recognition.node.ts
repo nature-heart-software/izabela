@@ -10,6 +10,7 @@ import { createRecognitionLifecycle } from '../../../modules/speech-recognition-
 import engine from './register.node.ts'
 import { ENGINE_ID } from './shared.ts'
 import { reportProviderError } from '@/features/session-errors/report'
+import { describeErrorForLog } from '../../../features/session-errors/log'
 
 const getCredentials = async () => {
   const { region, identityPoolId } = engine.getCredentials()
@@ -34,7 +35,10 @@ export default ({ useRecording }: any) => {
       .catch((error) => {
         if (!lifecycle.stopped)
           reportProviderError(error, 'speech-recognition', ENGINE_ID)
-        console.error('Unable to refresh transcription credentials', error)
+        console.error(
+          'Unable to refresh transcription credentials:',
+          describeErrorForLog(error),
+        )
         return undefined
       })
       .finally(() => {

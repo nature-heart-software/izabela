@@ -1,4 +1,5 @@
 import { WebSocket } from 'ws'
+import { describeErrorForLog } from '../../../../features/session-errors/log'
 
 interface WebSocketSession {
   socket: WebSocket
@@ -98,7 +99,10 @@ export class WebSocketSessionManager {
       .catch((error) => {
         if (!this.stopped) this.onError?.(error)
         if (!this.stopped)
-          console.error('Unable to establish transcription session', error)
+          console.error(
+            'Unable to establish transcription session:',
+            describeErrorForLog(error),
+          )
         return null
       })
       .finally(() => {

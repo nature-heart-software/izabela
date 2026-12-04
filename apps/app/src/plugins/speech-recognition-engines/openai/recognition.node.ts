@@ -7,6 +7,7 @@ import { store } from './store.ts'
 import engine from './register.node.ts'
 import { ENGINE_ID, getTranscriptionOptions } from './shared.ts'
 import { reportProviderError } from '@/features/session-errors/report'
+import { describeErrorForLog } from '../../../features/session-errors/log'
 
 export default ({ useRecording }: any) => {
   if (!engine.hasCredentials()) return
@@ -108,7 +109,10 @@ export default ({ useRecording }: any) => {
           )
             turn.finish(msg.transcript || '')
           if (msg.type === 'error') {
-            console.error('OpenAI transcription failed', msg.error?.message)
+            console.error(
+              'OpenAI transcription failed:',
+              describeErrorForLog(msg.error),
+            )
             turn.fail(msg.error)
           }
         } catch (error) {

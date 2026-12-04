@@ -7,6 +7,7 @@ import engine from './register.node.ts'
 import { ENGINE_ID } from './shared.ts'
 import { PassThrough } from 'stream'
 import { reportProviderError } from '@/features/session-errors/report'
+import { describeErrorForLog } from '../../../features/session-errors/log'
 
 export default ({ useRecording }: any) => {
   if (!engine.hasCredentials()) return
@@ -27,7 +28,10 @@ export default ({ useRecording }: any) => {
     .catch((error) => {
       if (!lifecycle.stopped)
         reportProviderError(error, 'speech-recognition', ENGINE_ID)
-      console.error('Unable to list recognition models', error)
+      console.error(
+        'Unable to list recognition models:',
+        describeErrorForLog(error),
+      )
       return []
     })
   return {

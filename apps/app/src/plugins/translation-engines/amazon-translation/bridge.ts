@@ -1,5 +1,6 @@
 import { bridge } from '@packages/electron-bridger'
 import { reportProviderError } from '@/features/session-errors/report'
+import { describeErrorForLog } from '../../../features/session-errors/log'
 import { electronModuleName, ENGINE_ID } from './shared.ts'
 import {
   TranslateClient,
@@ -45,7 +46,7 @@ bridge.register([
             identityPoolId,
             region,
           })
-          console.error('Amazon Translate failed', e)
+          console.error('Amazon Translate failed:', describeErrorForLog(e))
           return text
         } finally {
           client?.destroy()
