@@ -271,14 +271,9 @@ test('history download caller owns a failed synthesis and records it exactly onc
       .replaceAll('import.meta.url', JSON.stringify(url))}
     const f = fixture({ disableAutoplay: true })
     const h = historyDownloadFixture(f)
-    const listeners = new Map(), fallback = []
-    const plugin = loadTypescript(${JSON.stringify(
-      fileURLToPath(new URL('../../features/session-errors/plugin.ts', url)),
-    )}, {
-      '@/features/session-errors/report': { reportProviderError: (...args) => fallback.push(args) },
-    }, { window: { addEventListener: (name, fn) => listeners.set(name, fn) } }).sessionErrorReporting
-    plugin.install({ config: {}, onUnmount() {} })
-    process.on('unhandledRejection', reason => listeners.get('unhandledrejection')({ reason }))
+    // The caller owns the failure: nothing may be left as an unhandled rejection.
+    const fallback = []
+    process.on('unhandledRejection', reason => fallback.push(reason))
     const pending = h.action()
     f.fail(Object.assign(Error('private synthesis response'), { status: 402 }))
     await pending

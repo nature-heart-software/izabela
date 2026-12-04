@@ -12,7 +12,7 @@ const fail = async () => {
 }
 
 for (const team of ['messenger', 'overlay', 'speech-worker']) {
-  test(`${team}: renderer startup reports uncaught async failures`, async () => {
+  test(`${team}: renderer startup reports engine query failures only, not general application errors`, async () => {
     const errors = []
     const events = new EventTarget()
     let queryCache
@@ -51,15 +51,21 @@ for (const team of ['messenger', 'overlay', 'speech-worker']) {
         ),
     })
     loadTypescript(source(`teams/${team}/app.ts`), mocks, { window: events })
-    app.config.errorHandler?.(failure)
+    // Session errors are scoped to network/provider failures: no app-wide catch-all.
+    assert.equal(app.config.errorHandler, undefined)
     const event = new Event('unhandledrejection')
     Object.defineProperty(event, 'reason', { value: failure })
     events.dispatchEvent(event)
-    queryCache?.config.onError(failure)
-    assert.equal(
-      errors.length,
-      3,
-      'final query failures must not disappear inside the query cache',
+    queryCache?.config.onError(failure, { meta: undefined })
+    assert.equal(errors.length, 0, 'untagged failures must not be reported')
+    // Engine queries name themselves and are still reported.
+    queryCache?.config.onError(failure, {
+      meta: { sessionError: { operation: 'speech', provider: 'aptts' } },
+    })
+    assert.deepEqual(
+      errors.map(([, operation, provider]) => [operation, provider]),
+      [['speech', 'aptts']],
+      'final engine query failures must not disappear inside the query cache',
     )
   })
 }
@@ -267,7 +273,7 @@ for (const provider of ['openai', 'amazon-translation', 'microsoft-azure']) {
   })
 }
 
-test('query failures are titled by the operation and engine their query names', () => {
+test('only engine-tagged query failures are reported, titled by their operation and engine', () => {
   const errors = []
   const { sessionQueryOptions } = loadTypescript(
     source('features/session-errors/plugin.ts'),
@@ -286,8 +292,6 @@ test('query failures are titled by the operation and engine their query names', 
     [
       ['speech', 'aptts'],
       ['translation', 'customtt'],
-      ['provider', undefined],
-      ['provider', undefined],
     ],
   )
 })
