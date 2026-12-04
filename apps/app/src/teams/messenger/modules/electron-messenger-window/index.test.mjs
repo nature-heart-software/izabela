@@ -27,6 +27,7 @@ function fixture({
   let nativeFocuses = 0
   let paintRequests = 0
   let restarts = 0
+  let altDown = false
   let mouse
   const timers = []
   const store = { $patch() {} }
@@ -121,7 +122,14 @@ function fixture({
           nativeFocuses++
         },
       },
-      koffi: { load: () => ({ func: () => () => 2 }) },
+      koffi: {
+        load: () => ({
+          func: (signature) =>
+            signature.includes('GetAsyncKeyState')
+              ? () => (altDown ? -32768 : 0) // koffi returns SHORT signed
+              : () => 2,
+        }),
+      },
       '@/modules/electron-dialog': { dialogsMap: new Map() },
       '@/features/display/utils': { findDisplay: () => undefined },
       '@/modules/electron-updater/restart': {
@@ -162,6 +170,9 @@ function fixture({
     paintRequests: () => paintRequests,
     flush: () => timers.splice(0).forEach((fn) => fn()),
     nativeFocuses: () => nativeFocuses,
+    setAltDown: (value) => {
+      altDown = value
+    },
     destroy: () => {
       destroyed = true
     },
@@ -185,6 +196,42 @@ test('quick Escape/send cannot let delayed native focus steal focus after hiding
 test('native focus workaround still runs for a visible focused messenger', () => {
   const f = fixture()
   f.controller.focus('keyboard', true)
+  f.flush()
+  assert.equal(f.nativeFocuses(), 1)
+})
+
+test('native focus waits for a held Alt shortcut to be released', () => {
+  const f = fixture()
+  f.setAltDown(true)
+  f.controller.focus('keyboard', true)
+  f.flush() // the existing 200 ms delay
+  f.flush() // still held: keep waiting
+  assert.equal(f.nativeFocuses(), 0)
+  f.setAltDown(false)
+  f.flush()
+  assert.equal(f.nativeFocuses(), 1)
+  f.flush()
+  assert.equal(f.nativeFocuses(), 1)
+})
+
+test('hiding while Alt is held cancels the pending native focus', async () => {
+  const f = fixture()
+  f.setAltDown(true)
+  f.controller.focus('keyboard', true)
+  f.flush()
+  await f.controller.hide()
+  f.setAltDown(false)
+  f.flush()
+  f.flush()
+  assert.equal(f.nativeFocuses(), 0)
+})
+
+test('waiting for Alt release is bounded', () => {
+  const f = fixture()
+  f.setAltDown(true)
+  f.controller.focus('keyboard', true)
+  for (let i = 0; i < 1000 && f.nativeFocuses() === 0; i++) f.flush()
+  assert.equal(f.nativeFocuses(), 1)
   f.flush()
   assert.equal(f.nativeFocuses(), 1)
 })
