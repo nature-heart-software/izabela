@@ -91,6 +91,7 @@ import {
 import { css } from '@/styled-system/css'
 import { hitboxClass } from '@/modules/vue-hitboxes'
 import { useSessionErrorsStore } from './store'
+import { useSettingsStore } from '@/features/settings/store'
 import {
   describeSessionError,
   formatSessionErrorForClipboard,
@@ -112,6 +113,7 @@ const messenger = inject<{
   isViewShown?: Ref<boolean>
 }>('messenger', {})
 const store = useSessionErrorsStore()
+const settings = useSettingsStore()
 const rectsOf = (selector: string) =>
   [...document.querySelectorAll(selector)].map((element) =>
     element.getBoundingClientRect(),
@@ -249,9 +251,11 @@ async function settleCorner() {
   carried.forEach((toast) => toaster.create({ ...toast, removeDelay }))
 }
 async function present(error: SessionError) {
-  // Closed or cleared while queued: history no longer has it.
+  // Closed, notifications turned off, or cleared while queued (history no longer has it).
   const stale = () =>
-    disposed || !store.entries.some((entry) => entry.id === error.id)
+    disposed ||
+    !settings.enableErrorNotifications ||
+    !store.entries.some((entry) => entry.id === error.id)
   if (stale()) return
   // A moved taskbar fires no window event; pick it up with the next toast.
   updateOffsets()
@@ -288,10 +292,18 @@ watch(
     for (const error of entries) {
       if (seen.has(error.id)) continue
       seen.add(error.id)
-      enqueue(() => present(error))
+      // Errors that arrive while notifications are off stay in history only,
+      // so turning them back on never replays them.
+      if (settings.enableErrorNotifications) enqueue(() => present(error))
     }
   },
   { flush: 'sync' },
+)
+watch(
+  () => settings.enableErrorNotifications,
+  (enabled) => {
+    if (!enabled) toaster.remove()
+  },
 )
 // Follow the messenger while toasts are visible: during a drag, at its end and
 // when its panel opens or closes (checked again once the panel has animated in).

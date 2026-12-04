@@ -51,7 +51,10 @@ const errors = Vue.reactive({
   },
   $whenReady: async () => {},
 })
-const settings = Vue.reactive({ debugMode: false })
+const settings = Vue.reactive({
+  debugMode: false,
+  enableErrorNotifications: true,
+})
 const sessionErrors = loadTypescript(
   resolve('apps/app/src/features/session-errors/index.ts'),
   {
@@ -228,6 +231,7 @@ afterEach(() => {
   document.body.innerHTML = ''
   errors.entries = []
   settings.debugMode = false
+  settings.enableErrorNotifications = true
   route.name = ''
 })
 function render(component: Vue.Component) {
@@ -934,4 +938,77 @@ it('shows the error-history action only while errors exist, independently of dev
   errors.entries = []
   await Vue.nextTick()
   expect(wrapper.find('[aria-label="Error history"]').exists()).toBe(false)
+})
+it('records errors without toasts while error notifications are off and never replays them', async () => {
+  bridgeWindow.ElectronSessionErrors = {
+    read: vi.fn(async () => ({ entries: [], revision: 0 })),
+  } as any
+  bridgeWindow.ElectronMessengerWindow = { openDevTools: vi.fn() } as any
+  const portal = document.createElement('div')
+  document.body.append(portal)
+  const wrapper = mount(
+    compile('features/session-errors/NvSessionErrorToasts.vue'),
+    {
+      global: {
+        provide: {
+          theme: ui.themes.get('dark'),
+          'router-overlay': Vue.ref(portal),
+          [ui.PORTAL_TARGET]: document.body,
+        },
+      },
+    },
+  )
+  wrappers.push(wrapper)
+  await flushPromises()
+  const report = (id: number) => {
+    errors.entries = [
+      ...errors.entries,
+      {
+        id: String(id),
+        category: 'connection',
+        operation: 'speech',
+        provider: futureEngineId,
+        createdAt: '2026-01-01T12:00:00Z',
+      },
+    ]
+  }
+  const openToasts = () =>
+    [
+      ...portal.querySelectorAll<HTMLElement>(
+        '[data-scope="toast"][data-part="root"][data-state="open"]',
+      ),
+    ].map((root) => root.id)
+  report(1)
+  await flushPromises()
+  expect(openToasts()).toEqual(['toast:session-error-1'])
+  // Turning notifications off dismisses the visible toast but keeps its history.
+  settings.enableErrorNotifications = false
+  await flushPromises()
+  expect(openToasts()).toEqual([])
+  expect(errors.entries.map((entry) => entry.id)).toEqual(['1'])
+  // A new error while off is recorded without a toast.
+  report(2)
+  await flushPromises()
+  expect(openToasts()).toEqual([])
+  expect(errors.entries.map((entry) => entry.id)).toEqual(['1', '2'])
+  // The Errors dialog and the handle-bar action still list every error.
+  render(compile('teams/messenger/views/NvErrors.vue'))
+  expect(document.querySelectorAll('[data-session-error-card]')).toHaveLength(2)
+  const handleBar = render(
+    compile('teams/messenger/components/NvMessengerHandleBar.vue'),
+  )
+  expect(handleBar.find('[aria-label="Error history"]').exists()).toBe(true)
+  // Turning notifications back on does not replay errors from while they were off.
+  settings.enableErrorNotifications = true
+  await flushPromises()
+  expect(openToasts()).toEqual([])
+  report(3)
+  await flushPromises()
+  expect(openToasts()).toEqual(['toast:session-error-3'])
+  // An error queued just before notifications are turned off never shows.
+  report(4)
+  settings.enableErrorNotifications = false
+  await flushPromises()
+  expect(openToasts()).toEqual([])
+  expect(errors.entries.map((entry) => entry.id)).toEqual(['1', '2', '3', '4'])
 })

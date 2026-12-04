@@ -174,6 +174,7 @@ async function renderSettings(disabled, savedAutoUpdate, initial = {}) {
     enableAutoUpdate: savedAutoUpdate,
     updateChannel: 'beta',
     keybindings: {},
+    enableErrorNotifications: initial.enableErrorNotifications ?? true,
     $patch: (value) => {
       patches.push(value)
       Object.assign(settingsStore, value)
@@ -456,5 +457,30 @@ for (const savedAutoUpdate of [false, true]) {
     assert.equal(html.includes('update-channel-select'), savedAutoUpdate)
     assert.equal(settingsStore.enableAutoUpdate, savedAutoUpdate)
     assert.deepEqual(patches, [])
+  })
+}
+
+for (const saved of [true, false]) {
+  test(`error notifications switch renders saved ${saved} and toggling it updates the store`, async () => {
+    const result = await renderSettings(undefined, true, {
+      enableErrorNotifications: saved,
+    })
+    const section = result.html.slice(
+      result.html.indexOf('Error notifications'),
+      result.html.indexOf('Background dim opacity'),
+    )
+    assert.match(
+      section,
+      /Show a notification when a provider or network error occurs/,
+    )
+    assert.equal(section.match(/data-switch/g)?.length, 1)
+    assert.match(section, new RegExp(`data-model-value="${saved}"`))
+    assert.deepEqual(result.patches, [])
+    result.invokeUpdate('enableErrorNotifications', !saved)
+    assert.equal(result.settingsStore.enableErrorNotifications, !saved)
+    assert.deepEqual(
+      result.patches.map((patch) => ({ ...patch })),
+      [{ enableErrorNotifications: !saved }],
+    )
   })
 }
