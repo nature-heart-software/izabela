@@ -256,6 +256,7 @@ it('shows new session errors as dismissible Ark toasts without stealing editor f
       provide: {
         theme: ui.themes.get('dark'),
         'router-overlay': Vue.ref(portal),
+       [ui.PORTAL_TARGET]: document.body,
         [ui.PORTAL_TARGET]: document.body,
       },
     },
@@ -339,6 +340,7 @@ it('shows the newest error even when three notifications are already visible and
         provide: {
           theme: ui.themes.get('dark'),
           'router-overlay': Vue.ref(portal),
+          [ui.PORTAL_TARGET]: document.body,
         },
       },
     },
@@ -383,6 +385,7 @@ it('places toasts in the bottom-right corner as Ark UI stacked toasts that stay 
         provide: {
           theme: ui.themes.get('dark'),
           'router-overlay': Vue.ref(portal),
+          [ui.PORTAL_TARGET]: document.body,
         },
       },
     },
@@ -458,6 +461,7 @@ it('keeps toasts inside the screen work area with the messenger edge padding', a
           provide: {
             theme: ui.themes.get('dark'),
             'router-overlay': Vue.ref(portal),
+            [ui.PORTAL_TARGET]: document.body,
           },
         },
       },
@@ -519,6 +523,7 @@ it('picks the toast corner away from the messenger and keeps a visible stack tog
         provide: {
           theme: ui.themes.get('dark'),
           'router-overlay': Vue.ref(portal),
+          [ui.PORTAL_TARGET]: document.body,
         },
       },
     },
@@ -628,6 +633,7 @@ it('moves a visible stack away from a messenger or panel that reaches it, keepin
           provide: {
             theme: ui.themes.get('dark'),
             'router-overlay': Vue.ref(portal),
+            [ui.PORTAL_TARGET]: document.body,
             messenger,
           },
         },
@@ -755,6 +761,7 @@ it('restores main-process session history on renderer reload without replaying t
         provide: {
           theme: ui.themes.get('dark'),
           'router-overlay': Vue.ref(portal),
+          [ui.PORTAL_TARGET]: document.body,
         },
       },
     },
