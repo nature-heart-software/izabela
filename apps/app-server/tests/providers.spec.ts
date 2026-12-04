@@ -133,7 +133,7 @@ describe('provider failures before response bytes', () => {
       )
       expect(response.status).toBe(500)
       expect(response.json()).toEqual({
-        error: 'fixture-provider-detail [redacted] [redacted] westus',
+        error: 'fixture-provider-detail [REDACTED] [REDACTED] westus',
       })
     },
   )

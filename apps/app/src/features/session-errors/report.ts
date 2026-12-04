@@ -32,28 +32,76 @@ const genericMessage =
   /^(Request failed with status code \d+|HTTP error! Status: \d+|Network Error|Failed to fetch|fetch failed|network error|NetworkError when attempting to fetch resource\.)$/
 export const MAX_ERROR_MESSAGE_LENGTH = 300
 
+// Local paths name the OS user (C:\Users\<name>, /home/<name>, userData) and are never
+// needed to act on a provider failure. A path starts at a drive letter, a UNC or extended
+// prefix (\\server, \\?\C:\), a home directory or a POSIX user root; host names and URL
+// paths never match. Inner segments may contain spaces ("John Doe", "Application Support");
+// the last one stops at whitespace and trailing punctuation so the sentence survives.
+const pathStart = String.raw`(?:[A-Za-z]:[\\/]+|\\{2,}(?:[?.][\\/]+(?:UNC[\\/]+|[A-Za-z]:[\\/]+)?)?|~[\\/]+|/(?:home|Users|root|tmp|mnt|media|Volumes|run/user|private/var|var/folders)(?:[\\/]+|(?![\w.-])))`
+// Inner segments never end in a space, so two paths in one sentence stay separate.
+const pathSegment = String.raw`[^\\/\r\n'"\x60<>|?*:]*[^\\/\s'"\x60<>|?*:]`
+const pathEnd = String.raw`(?:[^\\/\s'"\x60<>|?*:,;()]*[^\\/\s'"\x60<>|?*:,;().])?`
+const pathOutsideWords = String.raw`(?<![\w.:/\\~-])`
+// Inside quotes (Node fs errors: "open 'C:\...'") the whole quoted value is the path.
+const quotedPath = new RegExp(
+  String.raw`(['"\x60])(?:file:[\\/]{2}|${pathOutsideWords}${pathStart})[^'"\x60\r\n<>]*(?=\1)`,
+  'g',
+)
+const fileUrl = /\bfile:[\\/]{2}[^\s'"`<>]*/gi
+const localPath = new RegExp(
+  `${pathOutsideWords}${pathStart}(?:${pathSegment}[\\\\/]+)*${pathEnd}`,
+  'g',
+)
+// IP addresses locate the user (Google Translate's 429 page names their public IP).
+// Loopback stays: it is identical for everyone and tells a local server failure apart.
+// Four in-range numbers are treated as an address even when they could be a version: a
+// lost version number is harmless, a leaked address is not. Prefixed ("v1.2.3.4") or
+// longer dotted values never match.
+const octet = String.raw`(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)`
+const ipv4 = String.raw`${octet}(?:\.${octet}){3}`
+const hextet = '[0-9a-f]{1,4}'
+const ipv6Tail = String.raw`(?:(?:${hextet}:){0,5}${ipv4}|${hextet}(?::${hextet}){0,6})`
+const ipv6 = String.raw`(?:(?:${hextet}:){7}${hextet}|(?:${hextet}:){6}${ipv4}|${hextet}(?::${hextet}){0,6}::${ipv6Tail}?|::${ipv6Tail})`
+const ipAddress = new RegExp(
+  String.raw`\[${ipv6}\]|(?<![\w:.])${ipv6}(?![\w:]|\.\w)|(?<![\w.])${ipv4}(?!\w|\.\w)`,
+  'gi',
+)
+const loopback = /^\[?(?:127\.[\d.]+|0\.0\.0\.0|::1?|(?:0{1,4}:){7}0{0,3}1)\]?$/
+
+/** Remove file system paths and IP addresses, which identify the user or their machine. */
+function redactLocalDetails(text: string) {
+  return text
+    .replace(quotedPath, '$1[path]')
+    .replace(fileUrl, '[path]')
+    .replace(localPath, '[path]')
+    .replace(ipAddress, (address) =>
+      loopback.test(address) ? address : '[ip]',
+    )
+}
+
 /**
- * Best-effort redaction of credential-looking values a provider might echo back.
- * The local API server already removes the exact credentials it was sent; this
- * covers providers called directly from the renderer and remote servers.
+ * Best-effort redaction of credential-looking values a provider might echo back,
+ * and of local paths and IP addresses. The local API server already removes the
+ * exact credentials it was sent; this covers providers called directly from the
+ * renderer, main-process bridges and remote servers.
  */
 export function sanitizeErrorMessage(text: string) {
-  const sanitized = text
+  const sanitized = redactLocalDetails(text)
     // AWS validation errors echo the rejected input: "Value 'x' at 'identityPoolId'".
-    .replace(/\bValue '[^']*' at '/g, "Value '[redacted]' at '")
-    .replace(/\bValue "[^"]*" at "/g, 'Value "[redacted]" at "')
+    .replace(/\bValue '[^']*' at '/g, "Value '[REDACTED]' at '")
+    .replace(/\bValue "[^"]*" at "/g, 'Value "[REDACTED]" at "')
     // Cognito identity pool IDs ("us-east-1:<uuid>").
     .replace(
       /\b[a-z]{2}(?:-[a-z]+)+-\d:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi,
-      '[redacted]',
+      '[REDACTED]',
     )
-    .replace(/\bBearer\s+[\w.~+/-]+=*/gi, 'Bearer [redacted]')
+    .replace(/\bBearer\s+[\w.~+/-]+=*/gi, 'Bearer [REDACTED]')
     .replace(
       /\b((?:api[_-]?)?key|token|secret|password|access_token|signature)(["']?\s*[:=]\s*["']?)[^\s"'&,;]+/gi,
-      '$1$2[redacted]',
+      '$1$2[REDACTED]',
     )
-    .replace(/\b(?:sk|pk|rk|xi)-[\w-]{8,}/g, '[redacted]')
-    .replace(/\b[A-Za-z0-9_-]{32,}\b/g, '[redacted]')
+    .replace(/\b(?:sk|pk|rk|xi)-[\w-]{8,}/g, '[REDACTED]')
+    .replace(/\b[A-Za-z0-9_-]{32,}\b/g, '[REDACTED]')
     .replace(/\s+/g, ' ')
     .trim()
   return sanitized.length > MAX_ERROR_MESSAGE_LENGTH

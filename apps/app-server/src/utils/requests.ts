@@ -26,7 +26,7 @@ function getRequestSecrets(req?: Request): string[] {
 /** Remove the request's own credentials from a provider message, wherever they appear. */
 export function scrubSecrets(message: string, secrets: string[]) {
   return secrets.reduce(
-    (text, secret) => text.split(secret).join('[redacted]'),
+    (text, secret) => text.split(secret).join('[REDACTED]'),
     message,
   )
 }

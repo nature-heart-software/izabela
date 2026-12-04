@@ -57,7 +57,7 @@ export function getReportSecrets(provider?: string, credentials?: unknown) {
 /** Remove exact credential values from a provider message, wherever they appear. */
 export function scrubSecrets(message: string, secrets: string[]) {
   return secrets.reduce(
-    (text, secret) => text.split(secret).join('[redacted]'),
+    (text, secret) => text.split(secret).join('[REDACTED]'),
     message,
   )
 }

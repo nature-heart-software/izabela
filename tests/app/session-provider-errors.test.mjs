@@ -265,9 +265,9 @@ for (const provider of ['openai', 'amazon-translation', 'microsoft-azure']) {
     assert.equal(entries[0].provider, ENGINE_ID)
     // Each bridge passes only the credentials it uses; regions are kept.
     const expected = {
-      openai: 'Rejected [redacted] for pool-xyz-7 in westeurope',
-      'amazon-translation': 'Rejected k3y-123 for [redacted] in westeurope',
-      'microsoft-azure': 'Rejected [redacted] for pool-xyz-7 in westeurope',
+      openai: 'Rejected [REDACTED] for pool-xyz-7 in westeurope',
+      'amazon-translation': 'Rejected k3y-123 for [REDACTED] in westeurope',
+      'microsoft-azure': 'Rejected [REDACTED] for pool-xyz-7 in westeurope',
     }
     assert.equal(entries[0].message, expected[provider])
   })

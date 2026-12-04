@@ -194,7 +194,7 @@ describe('message receipt and error helper', () => {
     expect(res.status).toHaveBeenCalledWith(500)
     expect(res.json).toHaveBeenCalledWith({
       error:
-        "1 validation error detected: Value '[redacted]' at 'identityPoolId' in us-east-1 ([redacted], [redacted])",
+        "1 validation error detected: Value '[REDACTED]' at 'identityPoolId' in us-east-1 ([REDACTED], [REDACTED])",
       code: 'ValidationException',
       status: 400,
     })

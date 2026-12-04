@@ -313,7 +313,7 @@ test('redacts credential-looking values and bounds provider messages', async () 
   )
   const { message } = f.store.entries[0]
   assert.doesNotMatch(message, /abc\.def-123|hunter2|s3cr3t|sk-proj|A{32}/)
-  assert.match(message, /Bearer \[redacted\]/)
+  assert.match(message, /Bearer \[REDACTED\]/)
   await f.report(Error('x '.repeat(400)), 'translation', 'custom')
   assert.ok(f.store.entries[1].message.length <= 300)
   f.main.report({ category: 'other', operation: 'speech', message: { raw: 1 } })
@@ -345,9 +345,9 @@ test('redacts AWS validation echoes and Cognito identity pool IDs', async () => 
   const [validation, pool] = f.store.entries.map((entry) => entry.message)
   assert.equal(
     validation,
-    "1 validation error detected: Value '[redacted]' at 'identityPoolId' failed to satisfy constraint",
+    "1 validation error detected: Value '[REDACTED]' at 'identityPoolId' failed to satisfy constraint",
   )
-  assert.equal(pool, 'IdentityPool [redacted] not found')
+  assert.equal(pool, 'IdentityPool [REDACTED] not found')
 })
 
 test('classifies local API server failures from the forwarded code and provider status', async () => {
@@ -412,28 +412,28 @@ test("removes the failing engine's exact credentials from speech, translation an
       'aptts',
       { identityPoolId: 'pool-xyz-42', region: 'eu-west-3' },
       'Identity pool pool-xyz-42 was not found in eu-west-3',
-      'Identity pool [redacted] was not found in eu-west-3',
+      'Identity pool [REDACTED] was not found in eu-west-3',
     ],
     [
       'speech',
       'gctts',
       { identityPoolId: 'pool-xyz-43', region: 'eu-west-3' },
       'Rejected identityPoolId "pool-xyz-43" (eu-west-3): not a valid pool',
-      'Rejected identityPoolId "[redacted]" (eu-west-3): not a valid pool',
+      'Rejected identityPoolId "[REDACTED]" (eu-west-3): not a valid pool',
     ],
     [
       'translation',
       'microsoft-azure-translation',
       { apiKey: 'tr4nsl8-k3y', region: 'westeurope' },
       'The subscription tr4nsl8-k3y is not valid for westeurope.',
-      'The subscription [redacted] is not valid for westeurope.',
+      'The subscription [REDACTED] is not valid for westeurope.',
     ],
     [
       'speech-recognition',
       'microsoft-azure-speech-recognition',
       { apiKey: 'r3c0g-k3y', region: 'eastus', language: 'en-US' },
       'Key r3c0g-k3y cannot be used in eastus for en-US',
-      'Key [redacted] cannot be used in eastus for en-US',
+      'Key [REDACTED] cannot be used in eastus for en-US',
     ],
   ]
   for (const [operation, id, credentials] of cases)
@@ -463,13 +463,13 @@ test('scrubs credentials the caller passes and shared bearer keys, longest first
   )
   assert.equal(
     f.store.entries.at(-1).message,
-    '[redacted] and [redacted], region eu-west-1, id abc, [redacted]',
+    '[REDACTED] and [REDACTED], region eu-west-1, id abc, [REDACTED]',
   )
   // Another engine's credentials only apply when the failing engine is unknown.
   f.report(Error('other-engine failed'), 'translation', 'custom-translation')
   assert.equal(f.store.entries.at(-1).message, 'other-engine failed')
   f.report(Error('other-engine failed'), 'provider')
-  assert.equal(f.store.entries.at(-1).message, '[redacted] failed')
+  assert.equal(f.store.entries.at(-1).message, '[REDACTED] failed')
   unregister()
   f.report(Error('univ-key-1 rejected'), 'provider')
   assert.equal(f.store.entries.at(-1).message, 'univ-key-1 rejected')
@@ -490,4 +490,132 @@ test('a response body stream that drops mid-download is a connection failure wit
   assert.equal(f.store.entries[0].category, 'connection')
   // The terse browser text is generic; the connection fallback text is shown.
   assert.equal(f.store.entries[0].message, undefined)
+})
+
+test('removes local file paths that name the OS user from provider messages', async () => {
+  const f = fixture()
+  const cases = [
+    // google-auth-library when the credentials file in userData is missing.
+    [
+      String.raw`Unable to read the credential file specified by the GOOGLE_APPLICATION_CREDENTIALS environment variable: The file at C:\Users\Jane Doe\AppData\Roaming\Izabela\google-cloud-credentials.json does not exist, or it is not a file. ENOENT: no such file or directory, lstat 'C:\Users\Jane Doe\AppData\Roaming\Izabela\google-cloud-credentials.json'`,
+      "Unable to read the credential file specified by the GOOGLE_APPLICATION_CREDENTIALS environment variable: The file at [path] does not exist, or it is not a file. ENOENT: no such file or directory, lstat '[path]'",
+    ],
+    [
+      String.raw`ENOENT: no such file or directory, open 'C:\Users\jdoe\AppData\Roaming\Izabela\key.json'`,
+      "ENOENT: no such file or directory, open '[path]'",
+    ],
+    [
+      String.raw`EPERM: operation not permitted, mkdir "C:\Users\Jane Doe"`,
+      'EPERM: operation not permitted, mkdir "[path]"',
+    ],
+    // JSON-escaped and forward-slash Windows paths.
+    [
+      String.raw`{"path":"C:\\Users\\jdoe\\key.json"} and C:/Users/jdoe/key.json.`,
+      '{"path":"[path]"} and [path].',
+    ],
+    [
+      String.raw`Cannot read \\fileserver\home$\jdoe\key.json or \\?\C:\Users\jdoe\key.json, retry`,
+      'Cannot read [path] or [path], retry',
+    ],
+    [
+      'Missing /home/jdoe/.config/izabela/key.json and /Users/Jane Doe/Library/Application Support/Izabela/key.json.',
+      'Missing [path] and [path].',
+    ],
+    ['Cannot open ~/secrets/key.json now', 'Cannot open [path] now'],
+    [
+      'Bad file:///C:/Users/jdoe/key.json and file:///home/jdoe/key.json here',
+      'Bad [path] and [path] here',
+    ],
+  ]
+  for (const [message] of cases) await f.report(Error(message), 'translation')
+  assert.deepEqual(
+    Array.from(f.store.entries, (entry) => entry.message),
+    cases.map(([, expected]) => expected),
+  )
+  assert.doesNotMatch(JSON.stringify(f.store.entries), /jdoe|Jane|Users|home/)
+})
+
+test('removes IP addresses, including the public IP in the Google Translate 429 page', async () => {
+  const f = fixture()
+  const cases = [
+    [
+      'Too Many Requests IP: 203.0.113.42, Time: 2026-12-04T10:11:12Z, Url: https://www.google.com/sorry/index?continue=https://translate.google.com/translate_a/single',
+      'Too Many Requests IP: [ip], Time: 2026-12-04T10:11:12Z, Url: https://www.google.com/sorry/index?continue=https://translate.google.com/translate_a/single',
+    ],
+    [
+      'Too Many Requests IP: 2a01:e0a:1f2:3b40:9c1d:2e3f:4a5b:6c7d, Time: now',
+      'Too Many Requests IP: [ip], Time: now',
+    ],
+    [
+      'connect ETIMEDOUT 192.168.1.20:443 via http://10.0.0.5:8080/v1 from 2001:db8::7, [2001:db8::1]:443, fe80::1%eth0 and ::ffff:198.51.100.3.',
+      'connect ETIMEDOUT [ip]:443 via http://[ip]:8080/v1 from [ip], [ip]:443, [ip]%eth0 and [ip].',
+    ],
+    // Loopback identifies nobody and tells a local server failure apart.
+    [
+      'connect ECONNREFUSED 127.0.0.1:7000 or ::1',
+      'connect ECONNREFUSED 127.0.0.1:7000 or ::1',
+    ],
+    // Four in-range numbers are treated as an address; prefixed or longer versions survive.
+    [
+      'engine 1.2.3.4 failed, v1.2.3.4, 1.2.3.4.5, node 20.11.1, build 120.0.6099.109',
+      'engine [ip] failed, v1.2.3.4, 1.2.3.4.5, node 20.11.1, build 120.0.6099.109',
+    ],
+  ]
+  for (const [message] of cases) await f.report(Error(message), 'translation')
+  assert.deepEqual(
+    Array.from(f.store.entries, (entry) => entry.message),
+    cases.map(([, expected]) => expected),
+  )
+})
+
+test('path and IP redaction keeps host names, doc URLs, ARNs, regions and placeholders', async () => {
+  const f = fixture()
+  const messages = [
+    'getaddrinfo ENOTFOUND api.openai.com',
+    'Could not load the default credentials. Browse to https://cloud.google.com/docs/authentication/getting-started for more information.',
+    'User: arn:aws:iam::123456789012:user/izabela is not authorized to perform: polly:SynthesizeSpeech on resource: arn:aws:polly:eu-west-1::lexicon/main',
+    'The security token included in the request is invalid. (Service: Polly, Status Code: 403, Region: us-east-1)',
+    'Request to https://eastus.tts.speech.microsoft.com/cognitiveservices/v1 failed with HTTP/1.1 429 at 10:11:12',
+    'See https://example.com/home/docs and https://github.com/Users/guide.md',
+    "1 validation error detected: Value '[REDACTED]' at 'identityPoolId' failed to satisfy constraint",
+  ]
+  for (const message of messages) await f.report(Error(message), 'speech')
+  assert.deepEqual(
+    Array.from(f.store.entries, (entry) => entry.message),
+    messages,
+  )
+})
+
+test('paths and IP addresses are removed before a renderer report crosses IPC', () => {
+  const f = fixture()
+  const sent = []
+  const { reportProviderError } = load(
+    './report.ts',
+    { './index': { __esModule: true, ...f.mainModule } },
+    {
+      window: {
+        ElectronSessionErrors: {
+          report(value) {
+            sent.push(JSON.parse(JSON.stringify(value)))
+          },
+        },
+      },
+    },
+  )
+  reportProviderError(
+    {
+      response: {
+        status: 500,
+        data: {
+          error: String.raw`ENOENT: no such file or directory, open 'C:\Users\jdoe\key.json' from 198.51.100.7`,
+        },
+      },
+    },
+    'translation',
+    'google-cloud-translation',
+  )
+  assert.equal(
+    sent[0].message,
+    "ENOENT: no such file or directory, open '[path]' from [ip]",
+  )
 })
