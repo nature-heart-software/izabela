@@ -15,8 +15,8 @@
           <NvText>{{ copied ? 'Copied' : 'Copy error' }}</NvText>
           <template #reference>
             <NvButton
-              aria-label="Copy error"
-              icon-name="copy"
+              :aria-label="copied ? 'Copied' : 'Copy error'"
+              :icon-name="copied ? 'check' : 'copy'"
               size="sm"
               @click="copy"
             />

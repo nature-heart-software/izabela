@@ -873,6 +873,9 @@ it('closes one error card at a time through main and copies a safe error summary
     'Could not connect. Check your connection and try again.',
   ])
   expect(copied).not.toContain(futureEngineId)
+  // The card's button confirms the copy like the toast's does.
+  expect(connection.querySelector('[aria-label="Copied"]')).not.toBeNull()
+  expect(connection.querySelector('[aria-label="Copy error"]')).toBeNull()
   connection
     .querySelector<HTMLButtonElement>('[aria-label="Close error"]')!
     .click()
