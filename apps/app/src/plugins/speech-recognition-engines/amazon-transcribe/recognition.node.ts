@@ -8,6 +8,9 @@ import {
 import { PassThrough } from 'stream'
 import { createRecognitionLifecycle } from '../../../modules/speech-recognition-engine-manager/lifecycle'
 import engine from './register.node.ts'
+import { ENGINE_ID } from './shared.ts'
+import { reportProviderError } from '@/features/session-errors/report'
+import { describeErrorForLog } from '../../../features/session-errors/log'
 
 const getCredentials = async () => {
   const { region, identityPoolId } = engine.getCredentials()
@@ -17,27 +20,43 @@ export default ({ useRecording }: any) => {
   if (!engine.hasCredentials()) return
   const { region } = engine.getCredentials()
   const settingsStore = useSettingsStore()
-  const lifecycle = createRecognitionLifecycle()
+  const lifecycle = createRecognitionLifecycle(60000, (error) =>
+    reportProviderError(error, 'speech-recognition', ENGINE_ID),
+  )
   let credentials: Awaited<ReturnType<typeof getCredentials>> | undefined
   let refreshing: Promise<typeof credentials> | undefined
-  function refreshCredentials() {
+  // The idle refresh timer only reports the first failure of an outage; engine
+  // start and turns that need credentials always report.
+  let failing = false
+  let foreground = false
+  function refreshCredentials(background = false) {
+    // A turn joining a pending idle refresh still needs its failure reported.
+    if (!background) foreground = true
     if (refreshing) return refreshing
     refreshing = getCredentials()
       .then((value) => {
+        failing = false
         if (!lifecycle.stopped) credentials = value
         return value
       })
       .catch((error) => {
-        console.error('Unable to refresh transcription credentials', error)
+        if (!lifecycle.stopped && (foreground || !failing))
+          reportProviderError(error, 'speech-recognition', ENGINE_ID)
+        failing = true
+        console.error(
+          'Unable to refresh transcription credentials:',
+          describeErrorForLog(error),
+        )
         return undefined
       })
       .finally(() => {
         refreshing = undefined
+        foreground = false
       })
     return refreshing
   }
   const interval = setInterval(() => {
-    void refreshCredentials()
+    void refreshCredentials(true)
   }, 290 * 1000)
   void refreshCredentials()
   return {
@@ -90,8 +109,8 @@ export default ({ useRecording }: any) => {
             }
           }
         turn.finish()
-      } catch {
-        turn.finish('', 'error')
+      } catch (error) {
+        turn.fail(error)
       }
     },
     stopStream() {},

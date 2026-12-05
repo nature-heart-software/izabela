@@ -48,7 +48,7 @@ const plugin: Izabela.Server.Plugin = ({ app }) => {
       const { Voices: voices } = await client.send(command)
       res.status(200).json(voices)
     } catch (e: any) {
-      handleError(res, 'Internal server error', e.message, 500)
+      handleError(res, 'Internal server error', e, 500)
     }
   }
 
@@ -110,7 +110,7 @@ const plugin: Izabela.Server.Plugin = ({ app }) => {
         'Content-Type': 'audio/mpeg',
       })
     } catch (e: any) {
-      handleError(res, 'Internal server error', e.message, 500)
+      handleError(res, 'Internal server error', e, 500)
     }
   }
   app.post('/api/tts/amazon-polly/list-voices', listVoicesHandler)

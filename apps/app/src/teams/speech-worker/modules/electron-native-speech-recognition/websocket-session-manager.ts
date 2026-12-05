@@ -1,8 +1,10 @@
 import { WebSocket } from 'ws'
+import { describeErrorForLog } from '../../../../features/session-errors/log'
 
 interface WebSocketSession {
   socket: WebSocket
   createdAt: number
+  closing: boolean
 }
 
 export class WebSocketSessionManager {
@@ -11,36 +13,42 @@ export class WebSocketSessionManager {
   private pending = new Map<string, Promise<WebSocketSession | null>>()
   private cancelPending = new Set<() => void>()
   private stopped = false
+  // A background refresh only reports the first failure of an outage.
+  private failing = false
   private timers: ReturnType<typeof setInterval>[] = []
   private readonly factory: () => Promise<WebSocket>
   private readonly sessionMaxAge: number
   private readonly connectionTimeout: number
+  private readonly onError?: (error: unknown) => void
   public readonly ready: Promise<WebSocketSession | null>
 
   constructor({
     factory,
     sessionMaxAge = 30 * 60 * 1000,
     connectionTimeout = 15000,
+    onError,
   }: {
     factory: () => Promise<WebSocket>
     sessionMaxAge?: number
     connectionTimeout?: number
+    onError?: (error: unknown) => void
   }) {
     this.factory = factory
     this.sessionMaxAge = sessionMaxAge
     this.connectionTimeout = connectionTimeout
+    this.onError = onError
     this.ready = this.refresh('primary')
     this.timers.push(
       setInterval(() => {
-        void this.refresh('primary')
+        void this.refresh('primary', true)
       }, sessionMaxAge),
     )
     const stagger = setTimeout(() => {
       if (this.stopped) return
-      void this.refresh('secondary')
+      void this.refresh('secondary', true)
       this.timers.push(
         setInterval(() => {
-          void this.refresh('secondary')
+          void this.refresh('secondary', true)
         }, sessionMaxAge),
       )
     }, sessionMaxAge / 2)
@@ -68,8 +76,14 @@ export class WebSocketSessionManager {
     return this.getActiveSession() || this.refresh('primary')
   }
 
+  /**
+   * `background` refreshes run on idle timers: while the same outage persists they
+   * stay silent instead of reporting on every interval. Engine start and turns that
+   * need a session always report.
+   */
   private refresh(
     slot: 'primary' | 'secondary',
+    background = false,
   ): Promise<WebSocketSession | null> {
     if (this.stopped) return Promise.resolve(null)
     const existing = this.pending.get(slot)
@@ -77,17 +91,29 @@ export class WebSocketSessionManager {
     const request = this.createWebSocketSession()
       .then((session) => {
         if (this.stopped) {
+          session.closing = true
           session.socket.close()
           return null
         }
+        this.failing = false
         const previous = this[slot]
         this[slot] = session
-        previous?.socket.close()
+        if (previous) {
+          // Mark ownership before close: its handshake can emit error/1006.
+          previous.closing = true
+          previous.socket.close()
+        }
         return session
       })
       .catch((error) => {
+        if (!this.stopped && !(background && this.failing))
+          this.onError?.(error)
+        if (!this.stopped) this.failing = true
         if (!this.stopped)
-          console.error('Unable to establish transcription session', error)
+          console.error(
+            'Unable to establish transcription session:',
+            describeErrorForLog(error),
+          )
         return null
       })
       .finally(() => {
@@ -112,7 +138,8 @@ export class WebSocketSessionManager {
         if (error) {
           socket?.close()
           reject(error)
-        } else resolve({ socket: socket!, createdAt: Date.now() })
+        } else
+          resolve({ socket: socket!, createdAt: Date.now(), closing: false })
       }
       const onOpen = () => finish()
       const onClose = () =>
@@ -120,7 +147,13 @@ export class WebSocketSessionManager {
       const onError = (error: Error) => finish(error)
       const cancel = () => finish(new Error('Transcription session stopped'))
       const timeout = setTimeout(
-        () => finish(new Error('Transcription connection timed out')),
+        () =>
+          finish(
+            // A connection timeout, so it is reported with connection guidance.
+            Object.assign(new Error('Transcription connection timed out'), {
+              code: 'ETIMEDOUT',
+            }),
+          ),
         this.connectionTimeout,
       )
       this.cancelPending.add(cancel)
@@ -154,8 +187,11 @@ export class WebSocketSessionManager {
     this.timers.forEach((timer) => clearTimeout(timer))
     this.timers = []
     this.cancelPending.forEach((cancel) => cancel())
-    this.primary?.socket.close()
-    this.secondary?.socket.close()
+    for (const session of [this.primary, this.secondary]) {
+      if (!session) continue
+      session.closing = true
+      session.socket.close()
+    }
     this.primary = this.secondary = null
   }
 }

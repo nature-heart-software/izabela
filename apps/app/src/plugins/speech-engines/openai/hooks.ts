@@ -1,7 +1,12 @@
 import { Ref } from 'vue'
 import { useQuery, UseQueryOptions } from 'vue-query'
+import { sessionErrorMeta } from '@/features/session-errors/query'
 import { api } from '@/services'
-import { LIST_VOICES_QUERY_KEY, LIST_MODELS_QUERY_KEY } from './shared'
+import {
+  LIST_VOICES_QUERY_KEY,
+  LIST_MODELS_QUERY_KEY,
+  ENGINE_ID,
+} from './shared'
 import { engine } from './register.ts'
 import { getProperty, setProperty } from './store.ts'
 import { getVoiceId, preferredDefaultVoiceId } from './shared.ts'
@@ -16,7 +21,7 @@ export const useListModelsQuery = (
       api('local')
         .post('/tts/openai/list-models', params.value)
         .then(({ data }) => data),
-    options,
+    { ...options, meta: sessionErrorMeta('speech', ENGINE_ID) },
   )
 
 export const useListVoicesQuery = (
@@ -34,6 +39,7 @@ export const useListVoicesQuery = (
         .then(({ data }) => data),
     {
       ...options,
+      meta: sessionErrorMeta('speech', ENGINE_ID),
       onSuccess(data) {
         if (Array.isArray(data)) {
           const selectedVoice = getProperty('selectedVoice')

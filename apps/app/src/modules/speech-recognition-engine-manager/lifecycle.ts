@@ -1,5 +1,21 @@
+/**
+ * The provider neither returned a result nor reported a failure after the input
+ * ended. Connections that fail report their own error and end the turn first, and a
+ * healthy provider answers silence with an empty final result, so this is not a
+ * connection problem; it is still reported because the user's speech was lost.
+ */
+export class NoTranscriptionError extends Error {
+  name = 'NoTranscriptionError'
+  constructor() {
+    super('No transcription was received.')
+  }
+}
+
 /** Owns a recognition turn until a result, failure, timeout, or engine teardown. */
-export function createRecognitionLifecycle(resultTimeout = 60000) {
+export function createRecognitionLifecycle(
+  resultTimeout = 60000,
+  onError?: (error: unknown) => void,
+) {
   const active = new Set<() => void>()
   let stopped = false
   return {
@@ -29,22 +45,30 @@ export function createRecognitionLifecycle(resultTimeout = 60000) {
           if (ended) return
           try {
             onChunk(chunk)
-          } catch {
-            finish('', 'error')
+          } catch (error) {
+            fail(error)
           }
         },
         onEnded() {
           if (ended || inputEnded) return
           inputEnded = true
-          timer = setTimeout(() => finish('', 'timeout'), resultTimeout)
+          timer = setTimeout(
+            () => fail(new NoTranscriptionError(), 'timeout'),
+            resultTimeout,
+          )
           try {
-            Promise.resolve(onEnded?.()).catch(() => finish('', 'error'))
-          } catch {
-            finish('', 'error')
+            Promise.resolve(onEnded?.()).catch((error) => fail(error))
+          } catch (error) {
+            fail(error)
           }
         },
       })
       const cancel = () => finish('', 'cleanup')
+      function fail(error: unknown, reason = 'error') {
+        if (ended) return
+        finish('', reason)
+        onError?.(error)
+      }
       function finish(text = '', reason = 'complete') {
         if (ended) return
         ended = true
@@ -54,6 +78,9 @@ export function createRecognitionLifecycle(resultTimeout = 60000) {
         recording.stopPumping()
         try {
           cleanup?.(reason)
+        } catch {
+          // A failing SDK disposal must not hide the turn's error or abort
+          // engine teardown; the turn has already ended either way.
         } finally {
           complete()
         }
@@ -61,6 +88,7 @@ export function createRecognitionLifecycle(resultTimeout = 60000) {
       active.add(cancel)
       return {
         finish,
+        fail,
         done,
         get ended() {
           return ended

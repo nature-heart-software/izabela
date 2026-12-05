@@ -1,4 +1,7 @@
 import { v2 } from '@google-cloud/translate'
+import { reportProviderError } from '@/features/session-errors/report'
+import { ENGINE_ID } from '../../plugins/translation-engines/google-cloud/shared'
+import { describeGoogleCloudError } from '../../plugins/translation-engines/google-cloud/errors'
 
 export const ElectronTranslation = () => ({
   async translate(
@@ -15,6 +18,11 @@ export const ElectronTranslation = () => ({
       const [translations] = await translate.translate(text, options)
       return translations
     } catch (error) {
+      reportProviderError(
+        describeGoogleCloudError(error),
+        'translation',
+        ENGINE_ID,
+      )
       return text
     }
   },

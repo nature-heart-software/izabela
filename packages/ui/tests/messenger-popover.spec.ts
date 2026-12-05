@@ -6,6 +6,7 @@ import * as VueRouter from 'vue-router'
 import * as Ark from '@ark-ui/vue'
 import { useEventListener } from '@vueuse/core'
 import { getTabStops } from '../../../apps/app/src/utils/focus'
+import * as messengerConsts from '../../../apps/app/src/teams/messenger/consts'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import ts from 'typescript'
 import { readFileSync } from 'node:fs'
@@ -128,6 +129,7 @@ async function fixture() {
       useMessengerStore: () => ({ $patch: patches }),
     },
     '@/consts.ts': { isGameOverlay: false },
+    '@/teams/messenger/consts': messengerConsts,
     '@vueuse/core': {
       useWindowSize: () => ({ width: Vue.ref(1024), height: Vue.ref(768) }),
       useElementSize: () => ({ width: Vue.ref(768), height: Vue.ref(180) }),

@@ -9,9 +9,11 @@ import VueJsTour from '@globalhive/vuejs-tour'
 import '@/styles/tour.css'
 import './styles'
 import { loadStores } from '@/store/stores.ts'
+import { sessionQueryOptions } from '@/features/session-errors/plugin'
 
 const vueQueryPluginOptions: VueQueryPluginOptions = {
   queryClientConfig: {
+    ...sessionQueryOptions().queryClientConfig,
     defaultOptions: {
       queries: {
         refetchOnWindowFocus: false,

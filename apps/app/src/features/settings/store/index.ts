@@ -45,6 +45,8 @@ export const useSettingsStore = defineStore(
     const hideWindowOnMessage = ref(false)
     const hideWindowOnClickOutside = ref(true)
     const clearMessageOnWindowHide = ref(false)
+    // Session errors are always recorded; this only controls their toasts.
+    const enableErrorNotifications = ref(true)
     const universalApiKey = ref<string>('')
     const universalApiEndpoint = ref<string>('')
     const audioInputSensibility = ref(-50)
@@ -257,6 +259,7 @@ export const useSettingsStore = defineStore(
       soxPostRecordingChunks,
       hideWindowOnClickOutside,
       clearMessageOnWindowHide,
+      enableErrorNotifications,
     }
   },
   {

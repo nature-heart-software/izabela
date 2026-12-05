@@ -13,6 +13,11 @@ function voices(selectedVoice) {
       },
     },
     '@/services': {},
+    '@/features/session-errors/query': loadTypescript(
+      fileURLToPath(
+        new URL('../../../features/session-errors/query.ts', import.meta.url),
+      ),
+    ),
     './shared': {
       preferredDefaultVoiceId: 'Amy',
       getVoiceId: (voice) => voice.Id,

@@ -84,6 +84,30 @@ test('failed initial connection can retry and simultaneous callers share one con
   }
 })
 
+test('background connection rejection reports once but stopping a pending connection is silent', async () => {
+  const errors = []
+  const failure = Object.assign(Error('controlled offline'), {
+    code: 'ECONNRESET',
+  })
+  const f = fixture(
+    async () => {
+      throw failure
+    },
+    { onError: (error) => errors.push(error) },
+  )
+  await f.manager.ready
+  assert.equal(errors.length, 1)
+  assert.equal(errors[0], failure)
+  f.manager.stop()
+  const g = fixture(async () => new Socket(), {
+    onError: (error) => errors.push(error),
+  })
+  await flush()
+  g.manager.stop()
+  await g.manager.ready
+  assert.equal(errors.length, 1)
+})
+
 test('closed sockets are replaced, including factories returning an already open socket', async () => {
   const sockets = []
   const f = fixture(async () => {
@@ -168,6 +192,68 @@ test('failed background renewal preserves the healthy overlapping session', asyn
     assert.equal(f.manager.getActiveSession().socket, sockets[1])
     assert.equal(sockets[0].closes, 0)
     assert.equal(sockets[1].closes, 0)
+  } finally {
+    f.manager.stop()
+  }
+})
+
+test('a connection timeout is reported as a connection failure', async () => {
+  const errors = []
+  const f = fixture(async () => new Socket(), {
+    onError: (error) => errors.push(error),
+  })
+  try {
+    await flush()
+    await f.tick(20)
+    assert.equal(await f.manager.ready, null)
+    assert.equal(errors.length, 1)
+    assert.equal(errors[0].message, 'Transcription connection timed out')
+    const { classifyProviderError } = loadTypescript(
+      fileURLToPath(
+        new URL(
+          '../../../../features/session-errors/report.ts',
+          import.meta.url,
+        ),
+      ),
+      { './index': {} },
+    )
+    assert.equal(classifyProviderError(errors[0]), 'connection')
+  } finally {
+    f.manager.stop()
+  }
+})
+
+test('idle session refreshes report an outage once, while turns and new outages still report', async () => {
+  const errors = []
+  let failing = true
+  const f = fixture(
+    async () => {
+      if (failing) throw Object.assign(Error('offline'), { code: 'ENOTFOUND' })
+      const socket = new Socket()
+      socket.open()
+      return socket
+    },
+    { onError: (error) => errors.push(error) },
+  )
+  try {
+    await f.manager.ready
+    assert.equal(errors.length, 1, 'engine start reports')
+    for (let i = 0; i < 6; i++) await f.tick(150)
+    assert.equal(
+      errors.length,
+      1,
+      'idle refreshes stay silent during the outage',
+    )
+    assert.equal(await f.manager.getSession(), null)
+    assert.equal(errors.length, 2, 'a turn that needs a session reports')
+    failing = false
+    await f.tick(150)
+    assert.equal(errors.length, 2)
+    failing = true
+    await f.tick(150)
+    assert.equal(errors.length, 3, 'a new outage after recovery reports once')
+    for (let i = 0; i < 4; i++) await f.tick(150)
+    assert.equal(errors.length, 3)
   } finally {
     f.manager.stop()
   }

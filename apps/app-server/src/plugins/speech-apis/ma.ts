@@ -2,12 +2,33 @@ import { RequestHandler } from 'express'
 import axios from 'axios'
 import { handleError } from '../../utils/requests'
 import {
+  closeQuietly,
+  diagnoseConnectionError,
+  getAzureErrorMessage,
+  onConnectionError,
+} from '../../utils/azure'
+import {
+  ResultReason,
   SpeechConfig,
   SpeechSynthesisOutputFormat,
   SpeechSynthesisWordBoundaryEventArgs,
   SpeechSynthesizer,
 } from 'microsoft-cognitiveservices-speech-sdk'
 import { Readable } from 'stream'
+
+/** Longest a synthesis may take before the request fails instead of hanging. */
+const SYNTHESIS_TIMEOUT = 45000
+
+class AzureSpeechError extends Error {
+  constructor(
+    message: string,
+    public httpStatus: number,
+    public code?: string,
+    public status?: number,
+  ) {
+    super(message)
+  }
+}
 
 const plugin: Izabela.Server.Plugin = ({ app, config }) => {
   const listVoicesHandler: RequestHandler = async (
@@ -29,7 +50,18 @@ const plugin: Izabela.Server.Plugin = ({ app, config }) => {
       })
       res.status(200).json(voices)
     } catch (e: any) {
-      handleError(res, 'Internal server error', e.message, 500)
+      const status = e?.response?.status
+      if (!Number.isInteger(status))
+        return handleError(res, 'Internal server error', e, 500)
+      // Azure answers a rejected key here with an empty body; its token
+      // endpoint explains why.
+      const message =
+        getAzureErrorMessage(e.response.data) ??
+        (status === 401 || status === 403
+          ? (await diagnoseConnectionError({ apiKey, region })).message
+          : undefined) ??
+        `Microsoft Azure Speech rejected the request (HTTP ${status}).`
+      handleError(res, 'Internal server error', { message, status }, 500)
     }
   }
 
@@ -64,30 +96,55 @@ const plugin: Izabela.Server.Plugin = ({ app, config }) => {
       }
 
       const audioContent: ArrayBuffer = await new Promise((resolve, reject) => {
+        let settled = false
+        const settle = (complete: () => void) => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          detachConnectionError()
+          closeQuietly(synthesizer)
+          complete()
+        }
+        const fail = (error: unknown) => settle(() => reject(error))
+        // Nothing calls back when the connection fails (SDK 1.53), so the
+        // request is bounded and connection errors are diagnosed directly.
+        const timer = setTimeout(
+          () =>
+            fail(
+              new AzureSpeechError(
+                'Microsoft Azure Speech did not respond in time.',
+                504,
+                'ETIMEDOUT',
+              ),
+            ),
+          SYNTHESIS_TIMEOUT,
+        )
+        const detachConnectionError = onConnectionError(synthesizer, () => {
+          void diagnoseConnectionError({ apiKey, region })
+            .catch(() => ({
+              message: 'Could not connect to Microsoft Azure Speech.',
+              code: 'ERR_NETWORK',
+              status: undefined,
+            }))
+            .then(({ message, code, status }) =>
+              fail(new AzureSpeechError(message, 502, code, status)),
+            )
+        })
+        const onResult = (result: any) => {
+          if (result?.reason === ResultReason.Canceled)
+            fail(
+              new AzureSpeechError(
+                result.errorDetails ||
+                  'Microsoft Azure Speech canceled the synthesis.',
+                502,
+              ),
+            )
+          else settle(() => resolve(result.audioData))
+        }
         if (payload.ssml) {
-          synthesizer.speakSsmlAsync(
-            payload.ssml,
-            (result) => {
-              resolve(result.audioData)
-              synthesizer.close()
-            },
-            (error) => {
-              reject(error)
-              synthesizer.close()
-            },
-          )
+          synthesizer.speakSsmlAsync(payload.ssml, onResult, fail)
         } else {
-          synthesizer.speakTextAsync(
-            payload.text,
-            (result) => {
-              resolve(result.audioData)
-              synthesizer.close()
-            },
-            (error) => {
-              reject(error)
-              synthesizer.close()
-            },
-          )
+          synthesizer.speakTextAsync(payload.text, onResult, fail)
         }
       })
 
@@ -108,7 +165,12 @@ const plugin: Izabela.Server.Plugin = ({ app, config }) => {
         'Content-Type': 'audio/mpeg',
       })
     } catch (e: any) {
-      return handleError(res, 'Internal server error', e.message, 500)
+      return handleError(
+        res,
+        'Internal server error',
+        e,
+        e instanceof AzureSpeechError ? e.httpStatus : 500,
+      )
     }
   }
   app.post('/api/tts/microsoft-azure/list-voices', listVoicesHandler)

@@ -102,6 +102,7 @@ function loadRegistration({ category, provider, filename }) {
   const mocks = {
     vue,
     '@/services': {},
+    '@/features/session-errors/report': { reportProviderError() {} },
     '@/modules/speech-engine-manager': { registerEngine },
     '@/modules/speech-recognition-engine-manager': { registerEngine },
     '@/modules/translation-engine-manager': { registerEngine },
@@ -245,6 +246,7 @@ const messengerRoutes = [
   ['messages', '/messages', 'NvMessages'],
   ['messages-history', '/messages/history', 'NvMessagesHistory'],
   ['messages-shortcuts', '/messages/shortcuts', 'NvMessagesShortcuts'],
+  ['errors', '/errors', 'NvErrors'],
 ]
 
 test('messenger views load only on navigation and keep route names, nesting and history', async () => {
@@ -434,7 +436,7 @@ function assertLazyGraph(chunks) {
         .map(([id]) => id.split('?')[0]),
     ),
   )
-  assert.equal(views.size, 49, 'cover all provider and route SFCs')
+  assert.equal(views.size, 50, 'cover all provider and route SFCs')
   for (const view of views) {
     assert.ok(
       compiledScripts.has(view),

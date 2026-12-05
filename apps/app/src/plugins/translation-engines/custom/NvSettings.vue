@@ -40,7 +40,7 @@
   </template>
 </template>
 <script lang="ts" setup>
-import { PropType, watch } from 'vue'
+import { PropType } from 'vue'
 import {
   NvAccessBlocker,
   NvDivider,
@@ -51,8 +51,6 @@ import {
 import NvTranslateFromSelect from './NvTranslateFromSelect.vue'
 import NvTranslateToSelect from './NvTranslateToSelect.vue'
 import { store } from './store.ts'
-import { useQueryClient } from 'vue-query'
-import { getLanguagesQueryKey } from './queries'
 
 const props = defineProps({
   size: {
@@ -63,13 +61,4 @@ const props = defineProps({
 })
 const { getProperty, setProperty, getStoreProperty, setStoreProperty } =
   store.useStoreOrForm(props.form)
-
-const queryClient = useQueryClient()
-watch(
-  () => [getStoreProperty('endpoint'), getStoreProperty('apiKey')],
-  () => {
-    queryClient.invalidateQueries(getLanguagesQueryKey())
-  },
-  { deep: true },
-)
 </script>

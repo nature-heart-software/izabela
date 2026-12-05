@@ -105,6 +105,8 @@ useEventListener(
 
 function onCloseTab(event: KeyboardEvent) {
   if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return
+  // Single-page panels (Errors) have no sidebar to choose; keep natural Tab order.
+  if (!props.sidebar) return
   event.preventDefault()
   popover.value.setOpen(true)
 }

@@ -74,10 +74,10 @@
     <Moveable
       ref="moveable"
       :bounds="{
-        left: 12,
-        right: viewport.width - 12,
-        top: 12,
-        bottom: viewport.height - 12,
+        left: MESSENGER_EDGE_PADDING,
+        right: viewport.width - MESSENGER_EDGE_PADDING,
+        top: MESSENGER_EDGE_PADDING,
+        bottom: viewport.height - MESSENGER_EDGE_PADDING,
       }"
       :dragTarget="document.querySelector('.moveable-handle')"
       :draggable="true"
@@ -96,7 +96,9 @@
       :className="css({ opacity: 0 })"
       target="#moveable"
       @drag="onDrag"
+      @dragEnd="moved++"
     />
+    <NvSessionErrorToasts />
   </div>
 </template>
 <script lang="ts" setup>
@@ -132,8 +134,10 @@ import debounce from 'lodash/debounce'
 import { useElementSize, useEventListener, useWindowSize } from '@vueuse/core'
 import throttle from 'lodash/throttle'
 import { isGameOverlay } from '@/consts.ts'
+import { MESSENGER_EDGE_PADDING } from '@/teams/messenger/consts'
 import { Popover, usePopover } from '@ark-ui/vue'
 import { getTabStops } from '@/utils/focus'
+import NvSessionErrorToasts from '@/features/session-errors/NvSessionErrorToasts.vue'
 import { updateHitboxes } from '@/modules/vue-hitboxes'
 
 const routerOverlay = inject<Ref<HTMLElement | undefined>>('router-overlay')
@@ -198,14 +202,16 @@ let hasLeft = true
 let disposed = false
 const closePanel = () => {
   const wasOpen = popover.value.open
-  const isSettings = String(router.currentRoute.value.name).startsWith(
-    'settings',
-  )
-  const returnTarget = document.querySelector<HTMLElement>(
-    isSettings
-      ? '[data-v-step="settings-button"]'
-      : '[data-v-step="messages-button"]',
-  )
+  const routeName = String(router.currentRoute.value.name)
+  // The errors button disappears once every error is closed; fall back to Messages.
+  const returnTarget =
+    document.querySelector<HTMLElement>(
+      routeName.startsWith('settings')
+        ? '[data-v-step="settings-button"]'
+        : routeName === 'errors'
+          ? '[data-v-step="errors-button"]'
+          : '[data-v-step="messages-button"]',
+    ) || document.querySelector<HTMLElement>('[data-v-step="messages-button"]')
   navigationId++
   pendingNavigation = 0
   popover.value.setOpen(false)
@@ -304,9 +310,12 @@ const navigateTo = async (location: RouteLocationRaw) => {
 }
 
 const isViewShown = computed(() => popover.value.open)
+// Bumped on every drag step and at drag end, so overlays such as the toasts can move out of the way.
+const moved = ref(0)
 provide('messenger', {
   navigateTo,
   isViewShown,
+  moved,
 })
 
 const { width: windowWidth, height: windowHeight } = useWindowSize()
@@ -388,6 +397,7 @@ const onDrag = (event: any) => {
   if (!isGameOverlay) {
     savePosition(event)
   }
+  moved.value++
 }
 // watch(() => messengerWindowStore.isShown, (isShown) => {
 //   console.log(gsap.getProperty(messenger.value, 'y'))
