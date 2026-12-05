@@ -19,6 +19,10 @@ const escapeXml = (value: string) =>
       })[character] as string,
   )
 
+// Longer than the local server's own synthesis limit (45 s), so its clearer
+// error normally arrives first.
+const SYNTHESIS_REQUEST_TIMEOUT = 60000
+
 const getCredentials: SpeechEngine<Credentials>['getCredentials'] = () => {
   const speechStore = useSpeechStore()
   return speechStore.hasUniversalApiCredentials &&
@@ -90,6 +94,12 @@ export const engine = registerEngine({
     return (voice || getSelectedVoice()).Locale
   },
   synthesizeSpeech({ credentials, payload: { region, ...payload } }) {
+    // Never leave the speech queue waiting on an unanswered request.
+    const controller = new AbortController()
+    const timer = setTimeout(
+      () => controller.abort(),
+      SYNTHESIS_REQUEST_TIMEOUT,
+    )
     return fetchApi(
       getProperty('useLocalCredentials') ? 'local' : 'remote',
       `/tts/microsoft-azure/synthesize-speech${
@@ -102,9 +112,20 @@ export const engine = registerEngine({
           payload,
           includeTimestamps: getProperty('includeTimestamps'),
         }),
+        signal: controller.signal,
       },
       region,
     )
+      .catch((error) => {
+        // An abort is silent for session errors; a timeout must not be.
+        if (controller.signal.aborted)
+          throw Object.assign(
+            new Error('Microsoft Azure Speech did not respond in time.'),
+            { code: 'ETIMEDOUT' },
+          )
+        throw error
+      })
+      .finally(() => clearTimeout(timer))
   },
   getUseCacheOnEveryRequest() {
     if (getProperty('includeTimestamps')) return false

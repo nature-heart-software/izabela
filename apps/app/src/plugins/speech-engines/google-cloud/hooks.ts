@@ -1,7 +1,8 @@
 import { Ref } from 'vue'
 import { useQuery, UseQueryOptions } from 'vue-query'
+import { sessionErrorMeta } from '@/features/session-errors/query'
 import { api } from '@/services'
-import { LIST_VOICES_QUERY_KEY } from './shared'
+import { LIST_VOICES_QUERY_KEY, ENGINE_ID } from './shared'
 import { getProperty } from './store'
 import { engine } from './register'
 import { getVoiceId, preferredDefaultVoiceId } from './shared.ts'
@@ -19,6 +20,7 @@ export const useListVoicesQuery = (
         .then(({ data }) => data),
     {
       ...options,
+      meta: sessionErrorMeta('speech', ENGINE_ID),
       onSuccess(data) {
         if (Array.isArray(data)) {
           const selectedVoice = getProperty('selectedVoice')

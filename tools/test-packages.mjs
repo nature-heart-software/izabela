@@ -12,6 +12,8 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
+const VITEST_TIMEOUT = 360000
+
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
 const vitest = join(
@@ -82,14 +84,26 @@ for (const pkg of selected) {
   )
   const run = spawnSync(
     process.execPath,
-    [vitest, 'run', pkg.directory, '--reporter=json', `--outputFile=${report}`],
+    [
+      vitest,
+      'run',
+      pkg.directory,
+      '--reporter=default',
+      '--reporter=json',
+      `--outputFile=${report}`,
+    ],
     {
       cwd: root,
       env: { ...process.env, UI_TEST_RUN_ID: randomUUID() },
       stdio: 'inherit',
-      timeout: 180000,
+      // The UI package alone takes ~3 min on Windows CI runners.
+      timeout: VITEST_TIMEOUT,
     },
   )
+  if (run.error?.code === 'ETIMEDOUT') {
+    const seconds = VITEST_TIMEOUT / 1000
+    console.error(`${pkg.name}: vitest timed out after ${seconds} s`)
+  }
   let assertions = []
   let reportError
   if (existsSync(report)) {

@@ -18,7 +18,7 @@ const plugin: Izabela.Server.Plugin = ({ app }) => {
       })
       res.status(200).json(voices)
     } catch (e: any) {
-      handleError(res, 'Internal server error', e.message, 500)
+      handleError(res, 'Internal server error', e, 500)
     }
   }
 
@@ -35,7 +35,7 @@ const plugin: Izabela.Server.Plugin = ({ app }) => {
       const models = await client.models.list()
       res.status(200).json(models)
     } catch (e: any) {
-      handleError(res, 'Internal server error', e.message, 500)
+      handleError(res, 'Internal server error', e, 500)
     }
   }
 
@@ -111,7 +111,7 @@ const plugin: Izabela.Server.Plugin = ({ app }) => {
         reader.releaseLock()
       }
     } catch (e: any) {
-      handleError(res, 'Internal server error', e.message, 500)
+      handleError(res, 'Internal server error', e, 500)
     }
   }
 

@@ -58,7 +58,7 @@ const plugin: Izabela.Server.Plugin = ({ app }) => {
             : speechVoices,
         )
     } catch (e: any) {
-      handleError(res, 'Internal server error', e.message, 500)
+      handleError(res, 'Internal server error', e, 500)
     }
   }
 
@@ -66,7 +66,7 @@ const plugin: Izabela.Server.Plugin = ({ app }) => {
     try {
       res.status(200).json(speechModels)
     } catch (e: any) {
-      handleError(res, 'Internal server error', e.message, 500)
+      handleError(res, 'Internal server error', e, 500)
     }
   }
 
@@ -102,7 +102,7 @@ const plugin: Izabela.Server.Plugin = ({ app }) => {
       const arrayBuffer = await mp3.arrayBuffer()
       res.end(Buffer.from(arrayBuffer))
     } catch (e: any) {
-      handleError(res, 'Internal server error', e.message, 500)
+      handleError(res, 'Internal server error', e, 500)
     }
   }
 

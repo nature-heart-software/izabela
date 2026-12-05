@@ -102,7 +102,8 @@ for (const provider of providers) {
       const engine = loadProvider(
         provider,
         {
-          fetchApi: (...args) => calls.push(args),
+          // Like the real fetchApi, resolve asynchronously.
+          fetchApi: async (...args) => calls.push(args),
         },
         { streamAudio, includeTimestamps: true },
       )

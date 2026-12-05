@@ -19,7 +19,7 @@ const plugin: Izabela.Server.Plugin = ({ app, config }) => {
       })
       res.status(200).json(voices)
     } catch (e: any) {
-      handleError(res, 'Internal server error', e.message, 500)
+      handleError(res, 'Internal server error', e, 500)
     }
   }
 
@@ -59,7 +59,7 @@ const plugin: Izabela.Server.Plugin = ({ app, config }) => {
       if (fs.existsSync(outputFile)) {
         fs.unlinkSync(outputFile)
       }
-      return handleError(res, 'Internal server error', e.message, 500)
+      return handleError(res, 'Internal server error', e, 500)
     }
   }
 

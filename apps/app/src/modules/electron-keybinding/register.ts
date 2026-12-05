@@ -75,14 +75,23 @@ export default () =>
       electron: [Key[], () => void][]
       gkl: [Key[], IGlobalKeyListener][]
     }
+    // Windows only lets the app take focus when it receives the hotkey itself.
+    // When an Electron shortcut falls back to the native key listener, the key
+    // goes to another process, so the fallback must force focus natively.
+    type ElectronShortcut = [
+      shortcut: Key[],
+      callback: () => void,
+      nativeFallback: () => void,
+    ]
     const getShortcuts = (): Shortcuts => {
-      const shortcuts: Shortcuts = {
-        electron: [
-          [
-            settingsStore.keybindings.toggleMessengerWindow,
-            multiKeysKeybindings.toggleMessengerWindow,
-          ],
+      const electronShortcuts: ElectronShortcut[] = [
+        [
+          settingsStore.keybindings.toggleMessengerWindow,
+          multiKeysKeybindings.toggleMessengerWindow,
+          multiKeysKeybindings.toggleMessengerWindowAlt,
         ],
+      ]
+      const shortcuts: Pick<Shortcuts, 'gkl'> = {
         gkl: [
           [
             settingsStore.keybindings.toggleMessengerWindowAlt,
@@ -118,13 +127,13 @@ export default () =>
         ],
       }
       const electron: Shortcuts['electron'] = []
-      for (const [shortcut, callback] of shortcuts.electron) {
+      for (const [shortcut, callback, nativeFallback] of electronShortcuts) {
         if (canRegisterElectronShortcut(getAccelerator(shortcut))) {
           electron.push([shortcut, callback])
         } else {
           shortcuts.gkl.push([
             shortcut,
-            createShortcutListener(shortcut, callback),
+            createShortcutListener(shortcut, nativeFallback),
           ])
         }
       }

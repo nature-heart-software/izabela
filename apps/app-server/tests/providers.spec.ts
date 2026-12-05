@@ -114,10 +114,13 @@ describe('actual provider route dispatch and real HTTP responses', () => {
 
 describe('provider failures before response bytes', () => {
   it.each(providers.filter(([name]) => name !== 'openai'))(
-    '%s voices failure maps to a production-safe HTTP error',
+    '%s voices failure returns the provider message without the request credentials',
     async (name, plugin) => {
       vi.stubEnv('NODE_ENV', 'production')
-      const error = new Error('fixture-provider-detail')
+      // Providers can echo rejected credentials (e.g. Polly validation errors).
+      const error = new Error(
+        'fixture-provider-detail fixture-key fixture-pool westus',
+      )
       boundary.get.mockRejectedValue(error)
       boundary.polly.mockRejectedValue(error)
       boundary.fetch.mockRejectedValue(error)
@@ -129,7 +132,9 @@ describe('provider failures before response bytes', () => {
         body(),
       )
       expect(response.status).toBe(500)
-      expect(response.json()).toEqual({ error: 'Internal server error' })
+      expect(response.json()).toEqual({
+        error: 'fixture-provider-detail [REDACTED] [REDACTED] westus',
+      })
     },
   )
 })
@@ -232,7 +237,7 @@ describe('Google Cloud and Azure', () => {
       expect(config.requestWordLevelTimestamps).toHaveBeenCalledOnce()
     },
   )
-  it('Azure closes on synthesis error and redacts production HTTP details', async () => {
+  it('Azure closes on synthesis error and returns the provider message', async () => {
     vi.stubEnv('NODE_ENV', 'production')
     boundary.azure.mockImplementation((_text, _success, failure) =>
       failure(new Error('fixture-private-detail')),
@@ -243,7 +248,7 @@ describe('Google Cloud and Azure', () => {
       body({ voice: {}, text: 'hello' }),
     )
     expect(response.status).toBe(500)
-    expect(response.json()).toEqual({ error: 'Internal server error' })
+    expect(response.json()).toEqual({ error: 'fixture-private-detail' })
     expect(boundary.azureClose).toHaveBeenCalledOnce()
   })
 })
@@ -402,7 +407,7 @@ describe('OpenAI installed SDK with injected fetch', () => {
       instructions: '',
     })
   })
-  it('maps actual SDK HTTP error to production-safe JSON without retrying', async () => {
+  it('maps actual SDK HTTP error to its message and upstream status without retrying', async () => {
     vi.stubEnv('NODE_ENV', 'production')
     boundary.fetch.mockResolvedValue(
       new Response(
@@ -416,7 +421,10 @@ describe('OpenAI installed SDK with injected fetch', () => {
       body({ input: 'hello', voice: 'alloy' }),
     )
     expect(response.status).toBe(500)
-    expect(response.json()).toEqual({ error: 'Internal server error' })
+    expect(response.json()).toMatchObject({
+      error: expect.stringContaining('fixture-private-detail'),
+      status: 401,
+    })
     expect(boundary.fetch).toHaveBeenCalledOnce()
   })
 })

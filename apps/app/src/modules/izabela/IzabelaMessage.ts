@@ -11,8 +11,26 @@ import {
 } from '@/features/messages/store'
 import { IzabelaMessageEvent, IzabelaMessagePayload } from './types'
 import hash from 'object-hash'
+import { reportProviderError } from '@/features/session-errors/report'
+import { MEDIA_ERR_SRC_NOT_SUPPORTED, toPlaybackError } from './playback-error'
 
 type DownloadResponse = Blob | Response
+
+/**
+ * Whether fetching `url` reaches a remote server. A malformed or relative URL,
+ * credentials in the URL, or a data:, blob: or file: URL make fetch fail
+ * locally, with a TypeError whose message echoes the URL (and any key in it).
+ */
+function isRemoteAudioUrl(url: unknown) {
+  try {
+    const { protocol, username, password } = new URL(String(url))
+    return (
+      (protocol === 'http:' || protocol === 'https:') && !username && !password
+    )
+  } catch {
+    return false
+  }
+}
 
 export default (messagePayload: IzabelaMessagePayload) => {
   const {
@@ -35,6 +53,19 @@ export default (messagePayload: IzabelaMessagePayload) => {
   const objectUrls = new Set<string>()
   const streamCleanups = new Set<() => void>()
   const endedOutputs = new Set<HTMLAudioElement>()
+  // Session errors cover provider and network failures only. Failures that
+  // come from the provider's request or its audio data are marked where they
+  // happen; everything else (missing engine, output devices, autoplay policy,
+  // cache, internal state) still ends the message but is never reported.
+  // External audio that is not a valid remote URL is a local input error:
+  // none of its fetch or read failures are provider failures.
+  const providerFailures = new Set<unknown>()
+  const fromProvider =
+    engineName !== 'external-audio' || isRemoteAudioUrl(payload?.url)
+  const markProviderFailure = (error: unknown) => {
+    if (fromProvider) providerFailures.add(error)
+    return error
+  }
   const createObjectURL = (source: Blob | MediaSource) => {
     const url = URL.createObjectURL(source)
     objectUrls.add(url)
@@ -156,7 +187,9 @@ export default (messagePayload: IzabelaMessagePayload) => {
                 console.error(error)
                 return null
               }
-              audioElement.addEventListener('error', onError)
+              audioElement.addEventListener('error', (e: Event) =>
+                onAudioError(audioElement, e),
+              )
               audioElement.addEventListener('ended', () =>
                 onAudioEnded(audioElement),
               )
@@ -193,27 +226,63 @@ export default (messagePayload: IzabelaMessagePayload) => {
         ])
       })
       .catch((error) => {
-        onError(error)
+        // play() rejections (NotAllowedError, AbortError, a removed device)
+        // are local. Only an element whose audio failed to load or decode is
+        // reported, mapped from its MediaError like its own error event.
+        onError(error, getOutputsPlaybackError())
         throw error
       })
+  }
+
+  function getOutputsPlaybackError() {
+    for (const element of [audio, ...audioElements]) {
+      const playbackError = element && getPlaybackError(element)
+      if (playbackError) return playbackError
+    }
+    return undefined
   }
 
   function isReady() {
     return Promise.all([audioDownloaded.promise, audioLoaded.promise])
   }
 
-  async function createAudioSrc(res: DownloadResponse): Promise<string> {
+  async function createAudioSrc(
+    res: DownloadResponse,
+    element: HTMLAudioElement,
+  ): Promise<string> {
     if (!('body' in res)) return createObjectURL(res)
     const clonedResponse = res.clone()
 
     if (clonedResponse.headers.get('Content-Type') === 'audio/mpeg') {
       const mediaSource = new MediaSource()
 
+      // A second endOfStream() on an ended source throws, and a throw inside
+      // an event listener would otherwise go unhandled. Its InvalidStateError
+      // is about the MediaSource's state, not the audio: it is not reported.
+      const endStream = () => {
+        if (finished || mediaSource.readyState !== 'open') return
+        try {
+          mediaSource.endOfStream()
+        } catch (error) {
+          onError(error)
+        }
+      }
+
       mediaSource.addEventListener('sourceopen', async () => {
         if (finished) return
         try {
           const sourceBuffer = mediaSource.addSourceBuffer('audio/mpeg')
-          sourceBuffer.addEventListener('error', onError)
+          // The SourceBuffer's error Event carries no message: report the
+          // element's MediaError, or treat the audio as unplayable.
+          sourceBuffer.addEventListener('error', () =>
+            onProviderError(
+              getPlaybackError(element) ??
+                toPlaybackError(
+                  { code: MEDIA_ERR_SRC_NOT_SUPPORTED },
+                  { external: engineName === 'external-audio' },
+                ),
+            ),
+          )
           const reader = clonedResponse.body?.getReader()
           streamCleanups.add(() => {
             void reader?.cancel().catch(() => {})
@@ -224,17 +293,21 @@ export default (messagePayload: IzabelaMessagePayload) => {
 
           async function pump() {
             if (finished || processing || !reader) return
-            const { done, value } = await reader.read()
+            // A failed read is the provider's stream dropping. appendBuffer
+            // and addSourceBuffer failures (InvalidStateError,
+            // QuotaExceededError, NotSupportedError) are local and not
+            // reported; corrupt audio surfaces as the SourceBuffer's error.
+            const { done, value } = await reader.read().catch((error) => {
+              throw markProviderFailure(error)
+            })
             if (finished) return
             if (done) {
               if (!sourceBuffer.updating) {
-                mediaSource.endOfStream()
+                endStream()
               } else {
-                sourceBuffer.addEventListener(
-                  'updateend',
-                  () => mediaSource.endOfStream(),
-                  { once: true },
-                )
+                sourceBuffer.addEventListener('updateend', endStream, {
+                  once: true,
+                })
               }
               return
             }
@@ -268,7 +341,14 @@ export default (messagePayload: IzabelaMessagePayload) => {
 
       return createObjectURL(mediaSource)
     }
-    return createObjectURL(await clonedResponse.blob())
+    return createObjectURL(await readProviderBody(clonedResponse))
+  }
+
+  // Reading the provider's response body fails when its stream drops.
+  function readProviderBody(res: Response) {
+    return res.blob().catch((error) => {
+      throw markProviderFailure(error)
+    })
   }
 
   async function downloadAudio(): Promise<DownloadResponse> {
@@ -294,18 +374,35 @@ export default (messagePayload: IzabelaMessagePayload) => {
 
     let audioPromise: Promise<DownloadResponse>
     if (engineName === 'external-audio') {
-      audioPromise = fetch(payload.url)
+      audioPromise = fetch(payload.url).then((res) => {
+        // An error page must not be played as audio. The URL can carry a key
+        // in its query string, so only the status is reported.
+        // The status classifies it (402 is a subscription failure).
+        if (!res.ok)
+          throw Object.assign(
+            new Error(`The audio URL returned HTTP ${res.status}.`),
+            { status: res.status },
+          )
+        return res
+      })
     } else {
       const engine = getEngine()
       if (!engine)
         return Promise.reject(
           new Error('Izabela Message: Selected engine was not found'),
         )
+      // A synchronous throw is the engine's own local failure (a local
+      // engine, a missing setting), not a provider failure.
       audioPromise = engine.synthesizeSpeech({
         credentials,
         payload,
       })
     }
+    // The provider's request failed (HTTP status, connection, SDK error), or
+    // the external audio URL could not be fetched.
+    audioPromise = audioPromise.catch((error) => {
+      throw markProviderFailure(error)
+    })
     return audioPromise.then((res) => {
       try {
         if (res instanceof Response) {
@@ -339,18 +436,22 @@ export default (messagePayload: IzabelaMessagePayload) => {
   }
 
   async function downloadAudioAndBlobify(): Promise<Blob> {
-    return downloadAudio().then((res) => {
-      if (!('body' in res)) return res
-      const clonedResponse = res.clone()
-      return clonedResponse.blob()
-    })
+    return downloadAudio()
+      .then((res) => {
+        if (!('body' in res)) return res
+        return readProviderBody(res.clone())
+      })
+      .catch((error) => {
+        onError(error)
+        throw error
+      })
   }
 
   async function loadAudio(res: DownloadResponse, audioEls = audioElements) {
     if (cancelled) return
     for (const audioElement of audioEls) {
       if (!audioElement) continue
-      const src = await createAudioSrc(res)
+      const src = await createAudioSrc(res, audioElement)
       if (cancelled) {
         URL.revokeObjectURL(src)
         return
@@ -358,7 +459,7 @@ export default (messagePayload: IzabelaMessagePayload) => {
       audioElement.src = src
       audioElement.load()
     }
-    const src = await createAudioSrc(res)
+    const src = await createAudioSrc(res, audio)
     if (cancelled) {
       URL.revokeObjectURL(src)
       return
@@ -404,12 +505,35 @@ export default (messagePayload: IzabelaMessagePayload) => {
     })
     audio.addEventListener('started', () => emitter.emit('started'))
     audio.addEventListener('ended', () => onAudioEnded(audio))
-    audio.addEventListener('error', (e) => onError(e))
+    audio.addEventListener('error', (e) => onAudioError(audio, e))
   }
 
-  function onError(e: unknown) {
+  // An <audio> element's error event is a failure to load or decode the
+  // provider's audio. Report its MediaError as a readable message instead of
+  // the bare Event, which carries no message.
+  function onAudioError(element: HTMLAudioElement, e: Event) {
+    onProviderError(getPlaybackError(element) ?? e)
+  }
+
+  function getPlaybackError(element: HTMLAudioElement) {
+    return toPlaybackError(element.error, {
+      external: engineName === 'external-audio',
+    })
+  }
+
+  function onProviderError(e: unknown) {
+    onError(e, e)
+  }
+
+  // Ends the message with `e`; `providerError` is what reaches session errors.
+  function onError(
+    e: unknown,
+    providerError: unknown = providerFailures.has(e) ? e : undefined,
+  ) {
     if (finished) return
     finished = true
+    if (providerError !== undefined)
+      reportProviderError(providerError, 'speech', engineName)
     releaseAudio()
     if (playingMessageStore.id === id)
       playingMessageStore.$patch({ id: null, isPlaying: false, progress: 0 })

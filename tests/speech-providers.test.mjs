@@ -75,10 +75,12 @@ async function polly(t, { includeTimestamps = false, fail = false } = {}) {
           })
         },
       },
-      '../../utils/requests': {
-        handleError: (res, _, message, status) =>
-          res.status(status).json({ error: message }),
-      },
+      // The real handler: provider message kept, request credentials scrubbed.
+      '../../utils/requests': loadTypescript(
+        fileURLToPath(
+          new URL('../apps/app-server/src/utils/requests.ts', import.meta.url),
+        ),
+      ),
     },
   ).default
   plugin({ app })
@@ -128,5 +130,8 @@ test('Polly audio with timestamps survives SDK deserialization and HTTP delivery
 test('Polly service failures reach the caller instead of returning unusable audio', async (t) => {
   const state = await polly(t, { fail: true })
   assert.equal(state.response.status, 500)
-  assert.match(JSON.parse(state.bytes).error, /Engine unavailable/)
+  const body = JSON.parse(state.bytes)
+  assert.match(body.error, /Engine unavailable/)
+  // The provider's own HTTP status is forwarded for classification.
+  assert.equal(body.status, 400)
 })

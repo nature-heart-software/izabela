@@ -25,7 +25,7 @@ const plugin: Izabela.Server.Plugin = ({ app }) => {
       } = await textToSpeech.listVoices()
       res.status(200).json(voices)
     } catch (e: any) {
-      handleError(res, 'Internal server error', e.message, 500)
+      handleError(res, 'Internal server error', e, 500)
     }
   }
 
@@ -107,7 +107,7 @@ const plugin: Izabela.Server.Plugin = ({ app }) => {
       const stream = result.pipe(res)
       stream.on('finish', () => {})
     } catch (e: any) {
-      handleError(res, 'Internal server error', e.message, 500)
+      handleError(res, 'Internal server error', e, 500)
     }
   }
   app.post('/api/tts/ibm-watson/list-voices', listVoicesHandler)

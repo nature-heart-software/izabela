@@ -20,6 +20,7 @@
       />
       <NvBackground />
       <div :class="css({ height: '0' })">
+        <div ref="sessionErrorOverlay"></div>
         <div id="router-overlay" ref="routerOverlay"></div>
         <NvMessenger
           :min-width="768"
@@ -85,6 +86,8 @@ const globalStyles = ref()
 provide(PORTAL_TARGET, globalStyles)
 const routerOverlay = ref()
 provide('router-overlay', routerOverlay)
+const sessionErrorOverlay = ref()
+provide('session-error-overlay', sessionErrorOverlay)
 window.addEventListener('keydown', (event) => {
   const isCtrlOrCmdKey = event.ctrlKey || event.metaKey
 
