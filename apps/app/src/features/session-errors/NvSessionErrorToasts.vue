@@ -106,7 +106,8 @@ import {
 } from '@/utils/work-area'
 import { MESSENGER_EDGE_PADDING } from '@/teams/messenger/consts'
 import type { SessionError } from './store'
-const portal = inject<Ref<HTMLElement | undefined>>('router-overlay')
+// A transformed panel container would reanchor the viewport-fixed toast group.
+const portal = inject<Ref<HTMLElement | undefined>>('session-error-overlay')
 // NvMessenger bumps `moved` while it is dragged; `isViewShown` follows its panel.
 const messenger = inject<{
   moved?: Ref<number>

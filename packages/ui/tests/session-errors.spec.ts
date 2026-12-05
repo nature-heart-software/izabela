@@ -252,15 +252,17 @@ it('shows new session errors as dismissible Ark toasts without stealing editor f
     read: vi.fn(async () => ({ entries: [], revision: 0 })),
   } as any
   const portal = document.createElement('div')
-  document.body.append(portal)
+  const toastPortal = document.createElement('div')
+  document.body.append(portal, toastPortal)
   const wrapper = mount(compile('teams/messenger/components/NvMessenger.vue'), {
+    props: { transform: 'translate(100px, 400px)' },
     attachTo: document.body,
     global: {
       stubs: { RouterView: Div },
       provide: {
         theme: ui.themes.get('dark'),
         'router-overlay': Vue.ref(portal),
-        [ui.PORTAL_TARGET]: document.body,
+        'session-error-overlay': Vue.ref(toastPortal),
         [ui.PORTAL_TARGET]: document.body,
       },
     },
@@ -283,6 +285,17 @@ it('shows new session errors as dismissible Ark toasts without stealing editor f
   expect(
     document.querySelector('[data-scope="toast"][data-part="root"]'),
   ).not.toBeNull()
+  // A transformed ancestor becomes the containing block for fixed toasts.
+  // Restoring or dragging the messenger must move only the routed panel.
+  expect(portal.style.transform).not.toBe('')
+  const toastGroup = document.querySelector(
+    '[data-scope="toast"][data-part="group"]',
+  )!
+  expect(portal.contains(toastGroup)).toBe(false)
+  expect(toastPortal.contains(toastGroup)).toBe(true)
+  portal.style.transform = 'translate(300px, 500px)'
+  await flushPromises()
+  expect(toastPortal.contains(toastGroup)).toBe(true)
   // The title names the operation and provider; generic category titles are gone.
   expect(
     document
@@ -343,7 +356,7 @@ it('shows the newest error even when three notifications are already visible and
       global: {
         provide: {
           theme: ui.themes.get('dark'),
-          'router-overlay': Vue.ref(portal),
+          'session-error-overlay': Vue.ref(portal),
           [ui.PORTAL_TARGET]: document.body,
         },
       },
@@ -388,7 +401,7 @@ it('places toasts in the bottom-right corner as Ark UI stacked toasts that stay 
       global: {
         provide: {
           theme: ui.themes.get('dark'),
-          'router-overlay': Vue.ref(portal),
+          'session-error-overlay': Vue.ref(portal),
           [ui.PORTAL_TARGET]: document.body,
         },
       },
@@ -464,7 +477,7 @@ it('keeps toasts inside the screen work area with the messenger edge padding', a
         global: {
           provide: {
             theme: ui.themes.get('dark'),
-            'router-overlay': Vue.ref(portal),
+            'session-error-overlay': Vue.ref(portal),
             [ui.PORTAL_TARGET]: document.body,
           },
         },
@@ -526,7 +539,7 @@ it('picks the toast corner away from the messenger and keeps a visible stack tog
       global: {
         provide: {
           theme: ui.themes.get('dark'),
-          'router-overlay': Vue.ref(portal),
+          'session-error-overlay': Vue.ref(portal),
           [ui.PORTAL_TARGET]: document.body,
         },
       },
@@ -636,7 +649,7 @@ it('moves a visible stack away from a messenger or panel that reaches it, keepin
         global: {
           provide: {
             theme: ui.themes.get('dark'),
-            'router-overlay': Vue.ref(portal),
+            'session-error-overlay': Vue.ref(portal),
             [ui.PORTAL_TARGET]: document.body,
             messenger,
           },
@@ -764,7 +777,7 @@ it('restores main-process session history on renderer reload without replaying t
       global: {
         provide: {
           theme: ui.themes.get('dark'),
-          'router-overlay': Vue.ref(portal),
+          'session-error-overlay': Vue.ref(portal),
           [ui.PORTAL_TARGET]: document.body,
         },
       },
@@ -952,7 +965,7 @@ it('records errors without toasts while error notifications are off and never re
       global: {
         provide: {
           theme: ui.themes.get('dark'),
-          'router-overlay': Vue.ref(portal),
+          'session-error-overlay': Vue.ref(portal),
           [ui.PORTAL_TARGET]: document.body,
         },
       },

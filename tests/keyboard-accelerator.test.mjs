@@ -42,6 +42,14 @@ test('side-specific modifiers stay with the native key listener', () => {
   }
 })
 
+test('AltGr shortcuts stay with the native key listener', () => {
+  // Electron drops AltGr on Windows and registers the bare key, which aborts
+  // the app when that key is typed on its own.
+  for (const shortcut of ['AltGr+.', 'AltGr+;', 'AltGr', 'Control+AltGr+E']) {
+    assert.equal(canRegisterElectronShortcut(shortcut), false, shortcut)
+  }
+})
+
 test('empty and modifier-only shortcuts are not sent to Electron', () => {
   for (const shortcut of ['', 'Control', 'Control+Shift', 'Control+']) {
     assert.equal(canRegisterElectronShortcut(shortcut), false, shortcut)
