@@ -159,9 +159,7 @@ describe('application theme provider', () => {
             {
               default: () => [
                 h('div', { id: 'local-target' }),
-                h(Surface, { id: 'nested' }, () =>
-                  h(Surface, { id: 'deep' }),
-                ),
+                h(Surface, { id: 'nested' }, () => h(Surface, { id: 'deep' })),
                 h(Surface, {
                   id: 'override',
                   style: { '--nv-text-color': 'consumer' },

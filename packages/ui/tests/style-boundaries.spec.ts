@@ -739,7 +739,11 @@ describe('generated style boundaries', () => {
         // Theme variables are written at the boundary and inherited below it;
         // jsdom does not resolve custom-property inheritance itself.
         const inherited = (element: Element, name: string) => {
-          for (let node: Element | null = element; node; node = node.parentElement) {
+          for (
+            let node: Element | null = element;
+            node;
+            node = node.parentElement
+          ) {
             const value = (node as HTMLElement).style?.getPropertyValue(name)
             if (value) return value
           }
