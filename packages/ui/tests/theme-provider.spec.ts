@@ -135,11 +135,77 @@ describe('application theme provider', () => {
       expect(injected).toBe(shared)
       expect(injected.obsolete).toBeUndefined()
       expect(boundary.style.getPropertyValue('--nv-text-color')).toBe('#eeeeee')
-      expect(surface.style.getPropertyValue('--nv-text-color')).toBe('#eeeeee')
+      // Nested surfaces inherit the boundary's custom properties.
+      expect(surface.parentElement?.closest('[data-nv-theme]')).toBe(boundary)
+      expect(surface.style.getPropertyValue('--nv-text-color')).toBe('')
       expect(wrapper.get('aside').attributes('class')).not.toBe(legacyClass)
       expect(mounts).toBe(1)
     } finally {
       wrapper.unmount()
+    }
+  })
+  it('writes theme variables only where inheritance from the same theme breaks', async () => {
+    const Surface = pandaComponent('aside', {}, () => 'inheritance-surface')
+    const theme = ref({ text: { color: '#111111' } })
+    const target = ref<string | HTMLElement>('#local-target')
+    const external = document.createElement('div')
+    document.body.append(external)
+    const wrapper = mount(
+      defineComponent({
+        setup: () => () =>
+          h(
+            ThemeProvider,
+            { theme: theme.value },
+            {
+              default: () => [
+                h('div', { id: 'local-target' }),
+                h(Surface, { id: 'nested' }, () => h(Surface, { id: 'deep' })),
+                h(Surface, {
+                  id: 'override',
+                  style: { '--nv-text-color': 'consumer' },
+                }),
+                h(Teleport, { to: target.value, defer: true }, [
+                  h(Surface, { id: 'moved' }),
+                ]),
+              ],
+            },
+          ),
+      }),
+      { attachTo: document.body },
+    )
+    const flush = async () => {
+      await wrapper.vm.$nextTick()
+      // Placement is reconciled from a MutationObserver microtask.
+      await new Promise((resolve) => setTimeout(resolve))
+    }
+    const inline = (id: string) =>
+      (document.getElementById(id) as HTMLElement).style.getPropertyValue(
+        '--nv-text-color',
+      )
+    try {
+      await flush()
+      expect(inline('nested')).toBe('')
+      expect(inline('deep')).toBe('')
+      expect(inline('moved')).toBe('')
+      // Theme values keep precedence over consumer overrides of theme tokens.
+      expect(inline('override')).toBe('#111111')
+
+      target.value = external
+      await flush()
+      expect(document.getElementById('moved')?.parentElement).toBe(external)
+      expect(inline('moved')).toBe('#111111')
+
+      theme.value = { text: { color: '#222222' } }
+      await flush()
+      expect(inline('moved')).toBe('#222222')
+      expect(inline('nested')).toBe('')
+
+      target.value = '#local-target'
+      await flush()
+      expect(inline('moved')).toBe('')
+    } finally {
+      wrapper.unmount()
+      external.remove()
     }
   })
 })

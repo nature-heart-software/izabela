@@ -62,8 +62,13 @@ import {
 } from '@vueuse/core'
 import { getElement } from '@/utils/vue'
 import { PORTAL_TARGET } from '@/consts'
+import {
+  installInputModality,
+  isKeyboardModality,
+} from '@/utils/input-modality'
 
 const props = defineProps(propsDefinition)
+installInputModality()
 defineOptions({ inheritAttrs: false })
 const attrs = useAttrs()
 const referenceAttrs = () =>
@@ -75,6 +80,7 @@ const expanded = ref(false)
 let focusRequest = 0
 let focusFrame: number | undefined
 let focusDismissed = false
+let windowBlurFocus: Element | null = null
 const triggerId = ref(`nv-tooltip-${useId()}-trigger`)
 const referenceId = () =>
   typeof attrs.id === 'string' ? attrs.id : triggerId.value
@@ -214,6 +220,9 @@ function cancelFocusActivation() {
 }
 onBeforeUnmount(cancelFocusActivation)
 function onReferenceFocus(event: FocusEvent) {
+  // The window regaining focus refocuses the element it left with. That is not
+  // a user focus move, so keep the tooltip dismissed instead of flashing it.
+  if (windowBlurFocus && event.target === windowBlurFocus) return
   focusDismissed = false
   return activateFocusedReference(event)
 }
@@ -231,7 +240,14 @@ async function activateFocusedReference(event?: Event) {
     if (request !== focusRequest) return
     syncTrigger()
     const reference = getElement(tooltip.value)
-    if (!expanded.value && reference?.contains(document.activeElement)) {
+    const focused = document.activeElement
+    if (
+      !expanded.value &&
+      reference?.contains(focused) &&
+      // Focus caused by a pointer press stays silent until hover; keyboard
+      // navigation still announces the control.
+      isKeyboardModality()
+    ) {
       tooltipApi.value.setOpen(true)
     }
   })
@@ -325,7 +341,13 @@ watch(expanded, (expanded) => {
     deactivate(new Event('pointerleave'), false)
   } else if (!focusDismissed) void activateFocusedReference()
 })
-useEventListener(window, 'blur', deactivate)
+useEventListener(window, 'blur', (event) => {
+  windowBlurFocus = document.activeElement
+  deactivate(event)
+})
+// Runs after the reference's own focusin handler, so only the first focus
+// after the window returns is treated as a restoration.
+useEventListener(document, 'focusin', () => (windowBlurFocus = null))
 useEventListener(document, 'visibilitychange', (event) => {
   if (document.hidden) deactivate(event)
 })
