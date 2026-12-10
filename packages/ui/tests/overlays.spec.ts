@@ -50,6 +50,11 @@ async function key(target: Element, key: string, shiftKey = false) {
   await settle()
 }
 beforeEach(() => {
+  // Tooltips track the latest input type globally; start each test from a
+  // keyboard press so earlier tests' pointer events cannot leak in.
+  document.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }),
+  )
   vi.stubGlobal(
     'ResizeObserver',
     class {
@@ -939,6 +944,79 @@ describe('overlay interaction boundaries', () => {
     )
   })
 
+  it.each(['opening', 'closing'])(
+    'stays hidden when a pointer press moves focus to its reference while %s a panel',
+    async (step) => {
+      const wrapper = render(ui.NvTooltip, {
+        props: { tippyOptions: { delay: 0, duration: 0 } },
+        slots: {
+          reference: () => h(ui.NvButton, null, () => 'Close'),
+          default: 'Close panel',
+        },
+      })
+      await settle()
+      const trigger = wrapper.get('button')
+      const element = trigger.element as HTMLButtonElement
+      const panelButton = document.createElement('button')
+      document.body.append(panelButton)
+      if (step === 'closing') {
+        // Keyboard opened the panel, then the mouse closes it and focus is
+        // restored to its trigger.
+        panelButton.focus()
+        await settle()
+      }
+      panelButton.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true }),
+      )
+      element.focus()
+      await settle()
+      panelButton.remove()
+      expect(document.activeElement).toBe(element)
+      expect(document.querySelector('[role="tooltip"]')).toBeNull()
+      await trigger.trigger('pointermove', { pointerType: 'mouse' })
+      await settle()
+      expect(document.querySelector('[role="tooltip"]')).not.toBeNull()
+      document.body.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true }),
+      )
+      element.blur()
+      await key(document.body, 'Tab')
+      element.focus()
+      await settle()
+      expect(document.querySelector('[role="tooltip"]')).not.toBeNull()
+    },
+  )
+
+  it('does not reopen a focused tooltip when the window regains focus', async () => {
+    const wrapper = render(ui.NvTooltip, {
+      props: { tippyOptions: { delay: 0, duration: 0 } },
+      slots: {
+        reference: () => h(ui.NvButton, null, () => 'Close'),
+        default: 'Close panel',
+      },
+    })
+    await settle()
+    const trigger = wrapper.get('button').element as HTMLButtonElement
+    trigger.focus()
+    await settle()
+    expect(document.querySelector('[role="tooltip"]')).not.toBeNull()
+    // The OS window loses focus and gets it back; the element stays active.
+    trigger.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    window.dispatchEvent(new Event('blur'))
+    await settle()
+    expect(document.querySelector('[role="tooltip"]')).toBeNull()
+    window.dispatchEvent(new Event('focus'))
+    trigger.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    await settle()
+    expect(document.activeElement).toBe(trigger)
+    expect(document.querySelector('[role="tooltip"]')).toBeNull()
+    // A real focus move afterwards still announces the control.
+    trigger.blur()
+    trigger.focus()
+    await settle()
+    expect(document.querySelector('[role="tooltip"]')).not.toBeNull()
+  })
+
   it('shows a tooltip on focus that closes an expanded reference in the same turn', async () => {
     const expanded = ref(true)
     const wrapper = render(ui.NvTooltip, {
@@ -969,7 +1047,7 @@ describe('overlay interaction boundaries', () => {
     )
   })
 
-  it('reopens on a new programmatic focus after dismissal, without reopening on an unrelated update', async () => {
+  it('reopens on a new keyboard focus after dismissal, without reopening on an unrelated update', async () => {
     const label = ref('Settings')
     const wrapper = render(ui.NvTooltip, {
       props: { tippyOptions: { delay: 0, duration: 0 } },
@@ -994,6 +1072,7 @@ describe('overlay interaction boundaries', () => {
     expect(document.activeElement).toBe(trigger)
     expect(document.querySelector('[role="tooltip"]')).toBeNull()
     trigger.blur()
+    await key(document.body, 'Tab')
     trigger.focus()
     await settle()
     expect(document.querySelector('[role="tooltip"]')?.textContent).toContain(
@@ -1151,7 +1230,7 @@ describe('overlay interaction boundaries', () => {
     'trigger click',
     'outside click',
   ])(
-    'restores a focused Select tooltip after %s unless dismissed outside',
+    'restores a focused Select tooltip after %s unless closed by the mouse',
     async (method) => {
       const value = ref('a')
       const wrapper = render(ui.NvTooltip, {
@@ -1212,6 +1291,16 @@ describe('overlay interaction boundaries', () => {
         // A subsequent keyboard-opened session gets its own dismissal state.
         await key(input, 'Enter')
         await key(input, 'Escape')
+        await settle()
+        expect(
+          document.querySelector('[role="tooltip"]')?.textContent,
+        ).toContain('Choose a voice')
+      } else if (method === 'option click' || method === 'trigger click') {
+        // Focus returning after a mouse-closed list stays silent until hover.
+        expect(document.querySelector('[role="tooltip"]')).toBeNull()
+        await wrapper.get('input').trigger('pointermove', {
+          pointerType: 'mouse',
+        })
         await settle()
         expect(
           document.querySelector('[role="tooltip"]')?.textContent,
