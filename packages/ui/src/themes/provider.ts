@@ -4,9 +4,14 @@ import {
   provide,
   reactive,
   watch,
+  withDirectives,
   type PropType,
 } from 'vue'
-import { themeVariables, THEME_BOUNDARY } from '../utils/panda'
+import {
+  THEME_BOUNDARY,
+  themeVariableDirective,
+  useThemeVariables,
+} from '../utils/panda'
 
 /**
  * Shares a stable, reactive theme and a scoped CSS-variable boundary.
@@ -37,11 +42,10 @@ export const ThemeProvider = defineComponent({
     )
     provide('theme', theme)
     provide(THEME_BOUNDARY, theme)
+    const variables = useThemeVariables(theme)
     return () =>
-      h(
-        'div',
-        { 'data-nv-theme': '', style: themeVariables(theme) },
-        slots.default?.(),
-      )
+      withDirectives(h('div', { 'data-nv-theme': '' }, slots.default?.()), [
+        [themeVariableDirective, { variables: variables.value, theme }],
+      ])
   },
 })

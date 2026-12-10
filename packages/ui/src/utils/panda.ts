@@ -10,6 +10,7 @@ import {
   withDirectives,
   type Component,
   type ComponentObjectPropsOptions,
+  type ComputedRef,
   type DirectiveBinding,
   type ObjectDirective,
   type VNode,
@@ -53,37 +54,148 @@ export function themeVariables(theme: unknown): Record<string, string> {
 }
 
 type ThemeVariables = Record<string, string>
-interface ThemeStyleBinding {
-  variables: ThemeVariables
+
+const sharedThemeVariables = new WeakMap<object, ComputedRef<ThemeVariables>>()
+
+/**
+ * Shares one flattened variable map between every consumer of a theme, so
+ * mounting a page does not walk the whole theme once per component.
+ * @internal
+ * @param theme - The injected theme (reactive object, ref or plain value).
+ * @returns A computed map of theme custom properties.
+ * @example
+ * ```ts
+ * useThemeVariables(inject('theme')).value['--nv-text-color']
+ * ```
+ */
+export function useThemeVariables(theme: unknown): ComputedRef<ThemeVariables> {
+  if (!theme || typeof theme !== 'object')
+    return computed(() => themeVariables(theme))
+  let shared = sharedThemeVariables.get(theme)
+  if (!shared) {
+    // Vue 3.5 computeds are not owned by the creating component's scope, so a
+    // shared instance survives the first consumer's unmount.
+    shared = computed(() => themeVariables(unref(theme)))
+    sharedThemeVariables.set(theme, shared)
+  }
+  return shared
 }
 
-const appliedThemeStyles = new WeakMap<
-  HTMLElement,
-  { variables: ThemeVariables; style: string | null }
->()
+/** @internal */
+export interface ThemeStyleBinding {
+  variables: ThemeVariables
+  /** Identity of the selected theme; equal identities produce equal values. */
+  theme?: unknown
+}
 
-function applyThemeVariables(
+type ConsumerStyle = ReturnType<typeof normalizeStyle>
+
+interface ThemeState {
+  theme: unknown
+  variables: ThemeVariables
+  consumerStyle: ConsumerStyle
+  /** Variables currently written inline; undefined while inheriting them. */
+  applied?: ThemeVariables
+  style: string | null
+}
+
+const themedSelector = '[data-nv-theme]'
+const themeStates = new WeakMap<HTMLElement, ThemeState>()
+
+const isThemeKey = (key: string) => key.startsWith('--nv-')
+
+// Custom properties inherit, so an element nested in a boundary of the same
+// theme already resolves every token. Writing the full map again on each
+// element made pages carry hundreds of inline declarations per component.
+// Teleported content lands outside its boundary and still gets its own copy.
+function inheritsTheme(element: HTMLElement, state: ThemeState) {
+  if (state.theme === undefined) return false
+  // Theme values take precedence over consumer overrides of theme tokens; only
+  // an inline write keeps that order.
+  const consumer = state.consumerStyle
+  if (
+    consumer &&
+    typeof consumer === 'object' &&
+    Object.keys(consumer).some(isThemeKey)
+  )
+    return false
+  for (let index = 0; index < element.style.length; index++) {
+    const key = element.style.item(index)
+    if (isThemeKey(key) && !(state.applied && key in state.applied))
+      return false
+  }
+  const ancestor = element.parentElement?.closest<HTMLElement>(themedSelector)
+  return !!ancestor && themeStates.get(ancestor)?.theme === state.theme
+}
+
+function syncThemeVariables(element: HTMLElement, state: ThemeState) {
+  const target = inheritsTheme(element, state) ? undefined : state.variables
+  // Highlight and slot updates run this too. Avoid enumerating and rewriting
+  // hundreds of tokens unless the theme, placement or native styles changed.
+  if (
+    state.applied === target &&
+    (!target || state.style === element.getAttribute('style'))
+  )
+    return
+  if (target || state.applied)
+    writeThemeVariables(
+      element,
+      target ?? {},
+      state.applied,
+      state.consumerStyle,
+    )
+  state.applied = target
+  state.style = element.getAttribute('style')
+}
+
+// Teleport targets can change after mount, moving content in or out of a
+// boundary without re-rendering it. Re-evaluate themed elements on insertion.
+let placementObserver: MutationObserver | undefined
+function observeThemePlacement() {
+  if (placementObserver || typeof MutationObserver === 'undefined') return
+  placementObserver = new MutationObserver((records) => {
+    for (const record of records)
+      for (let index = 0; index < record.addedNodes.length; index++) {
+        const node = record.addedNodes[index]
+        if (node.nodeType !== 1) continue
+        const root = node as HTMLElement
+        const elements = root.matches(themedSelector)
+          ? [root]
+          : Array.from(root.querySelectorAll<HTMLElement>(themedSelector))
+        for (const element of elements) {
+          const state = themeStates.get(element)
+          if (state && element.isConnected) syncThemeVariables(element, state)
+        }
+      }
+  })
+  placementObserver.observe(document, { childList: true, subtree: true })
+}
+
+function updateThemeState(
   element: HTMLElement,
   binding: DirectiveBinding<ThemeStyleBinding>,
   vnode: VNode,
 ) {
-  const { variables: value } = binding.value
-  const applied = appliedThemeStyles.get(element)
-  // Highlight and slot updates run this hook too. Avoid enumerating and
-  // rewriting hundreds of tokens unless the theme or native styles changed.
-  if (
-    applied?.variables === value &&
-    applied.style === element.getAttribute('style')
-  )
-    return
-  const rememberStyles = () =>
-    appliedThemeStyles.set(element, {
-      variables: value,
-      style: element.getAttribute('style'),
-    })
+  const state = themeStates.get(element) ?? {
+    theme: undefined,
+    variables: {},
+    consumerStyle: undefined,
+    style: null,
+  }
+  state.theme = binding.value.theme
+  state.variables = binding.value.variables
   // Directive hooks receive the final native root, including primitive styles.
-  const consumerStyle = normalizeStyle(vnode.props?.style)
-  const oldValue = binding.oldValue?.variables
+  state.consumerStyle = normalizeStyle(vnode.props?.style)
+  themeStates.set(element, state)
+  return state
+}
+
+function writeThemeVariables(
+  element: HTMLElement,
+  value: ThemeVariables,
+  oldValue: ThemeVariables | undefined,
+  consumerStyle: ConsumerStyle,
+) {
   const owned = new Set([...Object.keys(oldValue ?? {}), ...Object.keys(value)])
   for (const key of Object.keys(oldValue ?? {})) {
     if (
@@ -114,7 +226,6 @@ function applyThemeVariables(
       if (!(key in value) && owned.has(key)) element.style.removeProperty(key)
     for (const [key, entry] of Object.entries(value))
       element.style.setProperty(key, entry)
-    rememberStyles()
     return
   }
   // Apply after primitive fallthrough: Vue otherwise expands style strings back
@@ -124,15 +235,36 @@ function applyThemeVariables(
     Object.entries(value)
       .map(([key, entry]) => `${key}:${entry};`)
       .join('')
-  rememberStyles()
 }
 
-const themeVariableDirective: ObjectDirective<HTMLElement, ThemeStyleBinding> =
-  {
-    mounted: applyThemeVariables,
-    updated: applyThemeVariables,
-    getSSRProps: ({ value }) => ({ style: value.variables }),
-  }
+const syncThemeDirective = (
+  element: HTMLElement,
+  binding: DirectiveBinding<ThemeStyleBinding>,
+  vnode: VNode,
+) => {
+  // Custom (non-DOM) renderers, such as Storybook tests, have no style to sync.
+  if (!element?.style) return
+  syncThemeVariables(element, updateThemeState(element, binding, vnode))
+}
+
+/**
+ * Writes theme custom properties where a theme boundary starts, and lets
+ * nested elements of the same theme inherit them.
+ * @internal
+ */
+export const themeVariableDirective: ObjectDirective<
+  HTMLElement,
+  ThemeStyleBinding
+> = {
+  // Record the theme before children mount, so they can see this boundary.
+  created(element, binding, vnode) {
+    updateThemeState(element, binding, vnode)
+    observeThemePlacement()
+  },
+  mounted: syncThemeDirective,
+  updated: syncThemeDirective,
+  getSSRProps: ({ value }) => ({ style: value.variables }),
+}
 
 /**
  * Adapts a static Panda recipe to Vue's existing styled-wrapper contract.
@@ -162,7 +294,7 @@ export function pandaComponent(
       const element = ref<HTMLElement>()
       const theme = inject<unknown>('theme', undefined)
       // Vue injection survives Teleport; DOM custom-property inheritance does not.
-      const variables = computed(() => themeVariables(unref(theme)))
+      const variables = useThemeVariables(theme)
       // Panda memoizes recipes by serializing their arguments. Only styling
       // variants belong in that key, never an entire voice catalog or model.
       const className = computed(() =>
@@ -234,7 +366,7 @@ export function pandaComponent(
         return theme === undefined
           ? rendered
           : withDirectives(rendered, [
-              [themeVariableDirective, { variables: variables.value }],
+              [themeVariableDirective, { variables: variables.value, theme }],
             ])
       }
     },

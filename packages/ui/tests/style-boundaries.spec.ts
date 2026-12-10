@@ -736,16 +736,25 @@ describe('generated style boundaries', () => {
         expect(winningRole(card, 'box-shadow')).toBe(
           `var(--shadows-popover-${size}-shadow)`,
         )
-        expect(
-          (card as HTMLElement).style.getPropertyValue(
-            `--nv-popover-${size}-background`,
-          ),
-        ).toBe(ui.themes.get(themeId).popover[size].background)
-        expect(
-          (card as HTMLElement).style.getPropertyValue(
-            `--nv-popover-${size}-shadow`,
-          ),
-        ).toBe(ui.themes.get(themeId).popover[size].shadow)
+        // Theme variables are written at the boundary and inherited below it;
+        // jsdom does not resolve custom-property inheritance itself.
+        const inherited = (element: Element, name: string) => {
+          for (
+            let node: Element | null = element;
+            node;
+            node = node.parentElement
+          ) {
+            const value = (node as HTMLElement).style?.getPropertyValue(name)
+            if (value) return value
+          }
+          return ''
+        }
+        expect(inherited(card, `--nv-popover-${size}-background`)).toBe(
+          ui.themes.get(themeId).popover[size].background,
+        )
+        expect(inherited(card, `--nv-popover-${size}-shadow`)).toBe(
+          ui.themes.get(themeId).popover[size].shadow,
+        )
       } finally {
         geometry.mockRestore()
         vi.unstubAllGlobals()
