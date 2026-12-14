@@ -204,3 +204,30 @@ test('the game-overlay renderer does not subscribe or create desktop hitboxes', 
   assert.equal(f.hitboxes.size, 0)
   assert.equal(f.active.size, 0)
 })
+
+test('unchanged and persistently empty hitboxes do not republish writes', async (t) => {
+  const f = fixture(t)
+  const visible = f.element()
+  const hidden = f.element()
+  let visibleRect = { x: 10, y: 20, width: 30, height: 40 }
+  visible.getBoundingClientRect = () => visibleRect
+  hidden.getBoundingClientRect = () => ({ x: 0, y: 0, width: 0, height: 0 })
+  f.document.body.append(visible, hidden)
+  await settle()
+  assert.equal(f.writes.length, 1, 'hidden 0x0 elements must not publish')
+  assert.equal(f.hitboxes.size, 1)
+
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  f.updateHitboxes()
+  assert.equal(
+    f.writes.length,
+    1,
+    'unchanged bounds must not trigger redundant store writes',
+  )
+
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  visibleRect = { x: 0, y: 0, width: 0, height: 0 }
+  f.updateHitboxes()
+  assert.equal(f.hitboxes.size, 0, 'collapsing to 0x0 must remove the hitbox')
+  assert.equal(f.writes.length, 1)
+})

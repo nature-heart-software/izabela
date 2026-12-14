@@ -30,7 +30,8 @@ export const ElectronMessengerWindow = () => {
   let hitboxesStore: ReturnType<typeof useHitboxesStore> | undefined
   let settingsStore: ReturnType<typeof useSettingsStore> | undefined
   let messengerWindowStore:
-    ReturnType<typeof useMessengerWindowStore> | undefined
+    | ReturnType<typeof useMessengerWindowStore>
+    | undefined
   const ready = Deferred<BrowserWindow>()
   const isReady = () => ready.promise
   let foregroundWindow: string | number | null = null
@@ -96,13 +97,20 @@ export const ElectronMessengerWindow = () => {
 
   const focus = (context: 'mouse' | 'keyboard', native = false) =>
     new Promise((_, reject) => {
-      const foregroundWindowPid = WinControl?.getForeground()?.getPid()
-      const isProcessHooked = gameOverlay.isProcessHooked(foregroundWindowPid)
-      if (isProcessHooked && !gameOverlay.intercepting) {
-        gameOverlay.startIntercept()
-        return
+      if (!isFocused || context !== 'mouse') {
+        const foregroundWindowPid = WinControl?.getForeground()?.getPid()
+        const isProcessHooked = gameOverlay.isProcessHooked(foregroundWindowPid)
+        if (isProcessHooked && !gameOverlay.intercepting) {
+          gameOverlay.startIntercept()
+          return
+        }
       }
-      messengerWindowStore?.$patch({ focusContext: context })
+      if (
+        messengerWindowStore &&
+        messengerWindowStore.focusContext !== context
+      ) {
+        messengerWindowStore.$patch({ focusContext: context })
+      }
       const window = getWindow()
       if (window) {
         if (!isFocused) {
