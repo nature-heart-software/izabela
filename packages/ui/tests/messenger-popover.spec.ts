@@ -514,7 +514,7 @@ describe('messenger routed popover', () => {
         bottom: 730,
         width: 768,
         height: 180,
-      } as DOMRect)
+      }) as DOMRect
     positioner.getBoundingClientRect = () =>
       ({
         left: 100,
@@ -523,7 +523,7 @@ describe('messenger routed popover', () => {
         bottom: 534,
         width: 768,
         height: 500,
-      } as DOMRect)
+      }) as DOMRect
 
     const moveable = f.wrapper.findComponent(f.Moveable).vm
     moveable.$emit('dragStart', { target })

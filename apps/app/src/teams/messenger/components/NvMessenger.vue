@@ -221,8 +221,8 @@ const closePanel = () => {
       routeName.startsWith('settings')
         ? '[data-v-step="settings-button"]'
         : routeName === 'errors'
-        ? '[data-v-step="errors-button"]'
-        : '[data-v-step="messages-button"]',
+          ? '[data-v-step="errors-button"]'
+          : '[data-v-step="messages-button"]',
     ) || document.querySelector<HTMLElement>('[data-v-step="messages-button"]')
   navigationId++
   pendingNavigation = 0
@@ -482,10 +482,10 @@ const syncPanelTransform = (transform: string) => {
   const desiredSide: 'top' | 'bottom' = fitsTop
     ? 'top'
     : fitsBottom
-    ? 'bottom'
-    : anchorTop >= vh - anchorBottom
-    ? 'top'
-    : 'bottom'
+      ? 'bottom'
+      : anchorTop >= vh - anchorBottom
+        ? 'top'
+        : 'bottom'
   const needsHorizontalShift = !fitsHorizontal
   if (needsHorizontalShift || dragBoundary.shifted) {
     dragBoundary.flipOffsetY = 0
@@ -502,8 +502,8 @@ const syncPanelTransform = (transform: string) => {
     desiredSide === dragBoundary.startSide
       ? 0
       : desiredSide === 'bottom'
-      ? flipDeltaY
-      : -flipDeltaY
+        ? flipDeltaY
+        : -flipDeltaY
   dragBoundary.side = desiredSide
   dragBoundary.flipOffsetY = flipOffsetY
   setOverlayTransform(
