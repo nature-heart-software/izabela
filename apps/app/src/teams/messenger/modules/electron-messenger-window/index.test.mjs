@@ -30,7 +30,15 @@ function fixture({
   let altDown = false
   let mouse
   const timers = []
-  const store = { $patch() {} }
+  let patches = 0
+  let foregroundLookups = 0
+  const store = {
+    focusContext: 'mouse',
+    $patch(next) {
+      patches++
+      Object.assign(store, next)
+    },
+  }
   const settings = {
     $whenReady: () => Promise.resolve(),
     hideWindowOnClickOutside: false,
@@ -138,7 +146,12 @@ function fixture({
         },
       },
       'win-control': {
-        Window: { getForeground: () => ({ getPid: () => 42 }) },
+        Window: {
+          getForeground: () => {
+            foregroundLookups++
+            return { getPid: () => 42 }
+          },
+        },
       },
     },
     { setTimeout: (fn) => timers.push(fn) },
@@ -147,6 +160,8 @@ function fixture({
   return {
     controller,
     restarts: () => restarts,
+    patches: () => patches,
+    foregroundLookups: () => foregroundLookups,
     start: async () => {
       controller.start(window)
       await Promise.resolve()
@@ -352,4 +367,18 @@ test('outside clicks on another display still honor hide-on-click-outside', asyn
   await Promise.resolve()
   assert.equal(f.focused(), false)
   assert.equal(f.visible(), false)
+})
+
+test('repeated mouse movement inside a focused messenger avoids redundant store patches and foreground lookups', async () => {
+  const f = fixture()
+  await f.start()
+  f.controller.focus('mouse')
+  const patchesAfterFocus = f.patches()
+  const lookupsAfterFocus = f.foregroundLookups()
+  f.move(20, 20)
+  f.move(30, 30)
+  f.move(40, 40)
+  assert.equal(f.focused(), true)
+  assert.equal(f.patches(), patchesAfterFocus)
+  assert.equal(f.foregroundLookups(), lookupsAfterFocus)
 })

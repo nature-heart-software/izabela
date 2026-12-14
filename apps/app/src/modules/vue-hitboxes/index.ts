@@ -51,17 +51,39 @@ const synchronizeHitboxes = () => {
     if (trackedElements.has(element)) return
     const id = uuid()
     const hitboxesStore = useHitboxesStore()
+    let lastPublished: { x: number; y: number; w: number; h: number } | null =
+      null
     const update = throttle(() => {
       if (element.isConnected) {
         const { x, y, width: w, height: h } = element.getBoundingClientRect()
         const scale = pixelRatio?.value || 1
-        hitboxesStore.addHitbox({
-          sessionId: hitboxStoreSessionId,
-          id,
+        const next = {
           x: x * scale,
           y: y * scale,
           w: w * scale,
           h: h * scale,
+        }
+        if (next.w <= 0 || next.h <= 0) {
+          if (lastPublished) {
+            lastPublished = null
+            hitboxesStore.removeHitbox(id)
+          }
+          return
+        }
+        if (
+          lastPublished &&
+          lastPublished.x === next.x &&
+          lastPublished.y === next.y &&
+          lastPublished.w === next.w &&
+          lastPublished.h === next.h
+        ) {
+          return
+        }
+        lastPublished = next
+        hitboxesStore.addHitbox({
+          sessionId: hitboxStoreSessionId,
+          id,
+          ...next,
         })
       }
     }, 250)
