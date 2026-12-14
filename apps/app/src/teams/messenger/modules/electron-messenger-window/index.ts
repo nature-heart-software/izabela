@@ -14,7 +14,7 @@ import gameOverlay from '@/electron/game-overlay.ts'
 import { focusWindow } from 'forcefocus'
 import koffi from 'koffi'
 import { dialogsMap } from '@/modules/electron-dialog'
-import { findDisplay } from '@/features/display/utils'
+import { findDisplay, getDisplayBounds } from '@/features/display/utils'
 import { restartApp } from '@/modules/electron-updater/restart'
 
 export const ElectronMessengerWindow = () => {
@@ -289,7 +289,12 @@ export const ElectronMessengerWindow = () => {
       const allDisplays = screen.getAllDisplays()
       const primaryDisplay = screen.getPrimaryDisplay()
       const display = findDisplay(allDisplays, id, boundsHint) || primaryDisplay
-      window.setBounds(display.bounds)
+      window.setBounds(
+        getDisplayBounds(
+          display,
+          Boolean(settingsStore?.allowWindowOverTaskbar),
+        ),
+      )
     }
   }
   const zoomIn = () => {
@@ -369,7 +374,7 @@ export const ElectronMessengerWindow = () => {
     hitboxesStore = useHitboxesStore()
     registeredWindow = window
     settingsStore.$whenReady().then(() => {
-      setDisplay(localSettingsStore.display)
+      setDisplay(localSettingsStore.display, localSettingsStore.displayBounds)
     })
     ready.resolve(window)
     WinControl = require('win-control').Window

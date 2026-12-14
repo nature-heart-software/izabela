@@ -15,3 +15,12 @@ export const findDisplay = (
   }
   return id == null ? undefined : displays.find((d) => d.id === id)
 }
+
+/** Return the display's work area by default, or full bounds when covering the taskbar. */
+export const getDisplayBounds = (
+  display: Pick<Electron.Display, 'bounds'> & {
+    workArea?: Electron.Rectangle
+  },
+  allowOverTaskbar = false,
+): Electron.Rectangle =>
+  allowOverTaskbar ? display.bounds : display.workArea ?? display.bounds

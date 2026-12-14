@@ -36,6 +36,16 @@ export default () =>
       { deep: true },
     )
 
+    watch(
+      () => settingsStore.allowWindowOverTaskbar,
+      () => {
+        electronMessengerWindow.setDisplay(
+          settingsStore.display,
+          settingsStore.displayBounds,
+        )
+      },
+    )
+
     const screenEvents = [
       'display-added',
       'display-removed',
