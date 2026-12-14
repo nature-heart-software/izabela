@@ -4,14 +4,22 @@ import { EventEmitter } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import loadTypescript from '../../../../../../../tests/load-typescript.cjs'
 
+const displayUtils = loadTypescript(
+  fileURLToPath(
+    new URL('../../../../features/display/utils.ts', import.meta.url),
+  ),
+)
+
 const primaryDisplay = {
   id: 1,
   bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+  workArea: { x: 0, y: 0, width: 1920, height: 1032 },
   scaleFactor: 1,
 }
 const secondaryDisplay = {
   id: 2,
   bounds: { x: 1920, y: 0, width: 1280, height: 1024 },
+  workArea: { x: 1920, y: 48, width: 1280, height: 976 },
   scaleFactor: 1,
 }
 
@@ -42,6 +50,7 @@ function fixture({
   const settings = {
     $whenReady: () => Promise.resolve(),
     hideWindowOnClickOutside: false,
+    allowWindowOverTaskbar: false,
   }
   Object.assign(window, {
     isVisible: () => visible,
@@ -102,7 +111,10 @@ function fixture({
                 x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height,
             ),
           getDisplayMatching: ({ x, y }) =>
-            displays.find(({ bounds: b }) => b.x === x && b.y === y),
+            displays.find(
+              ({ bounds: b }) =>
+                x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height,
+            ),
           getAllDisplays: () => displays,
           getPrimaryDisplay: () => displays[0],
         },
@@ -139,7 +151,7 @@ function fixture({
         }),
       },
       '@/modules/electron-dialog': { dialogsMap: new Map() },
-      '@/features/display/utils': { findDisplay: () => undefined },
+      '@/features/display/utils': displayUtils,
       '@/modules/electron-updater/restart': {
         restartApp: () => {
           restarts++
@@ -180,6 +192,7 @@ function fixture({
     click: (x, y) => mouse?.('left-down', x, y),
     settings,
     focused: () => focused,
+    bounds: () => ({ ...bounds }),
     moveWindow: (display) => window.setBounds(display.bounds),
     visible: () => visible,
     paintRequests: () => paintRequests,
@@ -367,6 +380,27 @@ test('outside clicks on another display still honor hide-on-click-outside', asyn
   await Promise.resolve()
   assert.equal(f.focused(), false)
   assert.equal(f.visible(), false)
+})
+
+test('start and setDisplay use workArea by default and full display bounds when allowWindowOverTaskbar is enabled', async () => {
+  const f = fixture()
+  await f.start()
+  assert.deepEqual(f.bounds(), primaryDisplay.workArea)
+
+  f.settings.allowWindowOverTaskbar = true
+  f.controller.setDisplay(primaryDisplay.id, primaryDisplay.bounds)
+  assert.deepEqual(f.bounds(), primaryDisplay.bounds)
+
+  f.settings.allowWindowOverTaskbar = false
+  f.controller.setDisplay(secondaryDisplay.id, secondaryDisplay.bounds)
+  assert.deepEqual(f.bounds(), secondaryDisplay.workArea)
+
+  // Hitboxes are offset by workArea.y (48px top taskbar on secondaryDisplay).
+  f.controller.focus('keyboard')
+  f.move(1970, 20)
+  assert.equal(f.focused(), false)
+  f.move(1970, 98)
+  assert.equal(f.focused(), true)
 })
 
 test('repeated mouse movement inside a focused messenger avoids redundant store patches and foreground lookups', async () => {
