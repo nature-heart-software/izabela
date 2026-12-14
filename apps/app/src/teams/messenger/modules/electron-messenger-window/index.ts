@@ -96,13 +96,20 @@ export const ElectronMessengerWindow = () => {
 
   const focus = (context: 'mouse' | 'keyboard', native = false) =>
     new Promise((_, reject) => {
-      const foregroundWindowPid = WinControl?.getForeground()?.getPid()
-      const isProcessHooked = gameOverlay.isProcessHooked(foregroundWindowPid)
-      if (isProcessHooked && !gameOverlay.intercepting) {
-        gameOverlay.startIntercept()
-        return
+      if (!isFocused || context !== 'mouse') {
+        const foregroundWindowPid = WinControl?.getForeground()?.getPid()
+        const isProcessHooked = gameOverlay.isProcessHooked(foregroundWindowPid)
+        if (isProcessHooked && !gameOverlay.intercepting) {
+          gameOverlay.startIntercept()
+          return
+        }
       }
-      messengerWindowStore?.$patch({ focusContext: context })
+      if (
+        messengerWindowStore &&
+        messengerWindowStore.focusContext !== context
+      ) {
+        messengerWindowStore.$patch({ focusContext: context })
+      }
       const window = getWindow()
       if (window) {
         if (!isFocused) {

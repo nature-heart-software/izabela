@@ -95,8 +95,9 @@
       :verticalGuidelines="[viewport.width / 2]"
       :className="css({ opacity: 0 })"
       target="#moveable"
+      @dragStart="onDragStart"
       @drag="onDrag"
-      @dragEnd="moved++"
+      @dragEnd="onDragEnd"
     />
     <NvSessionErrorToasts />
   </div>
@@ -192,6 +193,17 @@ const popover = usePopover({
   positioning: {
     placement: 'top-start',
     gutter: tokens.spacing['4'],
+    // router-overlay carries the messenger's transform during drag. Floating
+    // UI's default layoutShift IntersectionObserver still fires on every moved
+    // pixel and rewrites --available-width/--available-height on the positioner,
+    // forcing a style recalc across the whole panel subtree every frame.
+    // Viewport-edge flip/shift during drag is triggered explicitly at boundaries.
+    listeners: {
+      ancestorResize: true,
+      ancestorScroll: true,
+      elementResize: true,
+      layoutShift: false,
+    },
   },
 })
 const { document } = window
@@ -373,13 +385,33 @@ function onHandlePointerDown(event: PointerEvent) {
 // The routed panel lives in router-overlay, outside the moveable target. Give
 // the overlay the messenger's transform so the panel follows the drag rigidly
 // with a compositor-only change. Repositioning the popover instead rewrites
-// its --x/--y variables on every pointer move, restyling the whole panel
-// subtree each frame. Ark's autoUpdate still handles flip/shift near edges.
-const setOverlayTransform = (transform: string) => {
+// its CSS custom properties on every pointer move, restyling the whole panel
+// subtree each frame. Vertical edge flips during drag also stay compositor-only
+// via an overlay Y offset and sync back to Ark on drag end; reposition() only
+// runs mid-drag if horizontal shifting is needed.
+const OVERFLOW_PADDING = 8
+type DragBoundary = {
+  startX: number
+  startY: number
+  anchorLeft: number
+  anchorTop: number
+  anchorWidth: number
+  anchorHeight: number
+  panelWidth: number
+  panelHeight: number
+  startSide: 'top' | 'bottom'
+  side: 'top' | 'bottom'
+  flipOffsetY: number
+  shifted: boolean
+}
+let isDragging = false
+let dragBoundary: DragBoundary | null = null
+
+const setOverlayTransform = (transform: string, skipHitboxUpdate = false) => {
   const overlay = routerOverlay?.value
   if (!overlay || overlay.style.transform === transform) return
   overlay.style.transform = transform
-  if (popover.value.open) updateHitboxes()
+  if (popover.value.open && !isDragging && !skipHitboxUpdate) updateHitboxes()
 }
 watch(
   () => routerOverlay?.value,
@@ -390,13 +422,143 @@ watch(
   { immediate: true, flush: 'post' },
 )
 
+const captureDragBoundary = (
+  target?: HTMLElement | null,
+): DragBoundary | null => {
+  if (!popover.value.open) return null
+  const anchorEl = document.getElementById('messenger-panel-anchor')
+  const positionerEl = routerOverlay?.value?.querySelector<HTMLElement>(
+    '[data-scope="popover"][data-part="positioner"]',
+  )
+  if (!anchorEl || !positionerEl) return null
+  const anchorRect = anchorEl.getBoundingClientRect()
+  const panelRect = positionerEl.getBoundingClientRect()
+  if (!panelRect.width || !panelRect.height) return null
+  const side: 'top' | 'bottom' =
+    panelRect.top >= anchorRect.bottom - 1 ? 'bottom' : 'top'
+  const shifted = Math.abs(panelRect.left - anchorRect.left) > 1
+  const { x: startX, y: startY } = parseTransform(
+    target?.style.transform ||
+      (moveableTarget.value?.$el as HTMLElement | undefined)?.style.transform ||
+      props.transform ||
+      null,
+  )
+  return {
+    startX,
+    startY,
+    anchorLeft: anchorRect.left,
+    anchorTop: anchorRect.top,
+    anchorWidth: anchorRect.width,
+    anchorHeight: anchorRect.height,
+    panelWidth: panelRect.width,
+    panelHeight: panelRect.height,
+    startSide: side,
+    side,
+    flipOffsetY: 0,
+    shifted,
+  }
+}
+
+const syncPanelTransform = (transform: string) => {
+  if (!popover.value.open || !dragBoundary) {
+    setOverlayTransform(transform)
+    return
+  }
+  const { x: tx, y: ty } = parseTransform(transform)
+  const dx = tx - dragBoundary.startX
+  const dy = ty - dragBoundary.startY
+  const anchorTop = dragBoundary.anchorTop + dy
+  const anchorBottom = anchorTop + dragBoundary.anchorHeight
+  const anchorLeft = dragBoundary.anchorLeft + dx
+  const { width: vw, height: vh } = viewport.value
+  const gutter = tokens.spacing['4']
+  const fitsTop =
+    anchorTop - gutter - dragBoundary.panelHeight >= OVERFLOW_PADDING
+  const fitsBottom =
+    anchorBottom + gutter + dragBoundary.panelHeight <= vh - OVERFLOW_PADDING
+  const fitsHorizontal =
+    anchorLeft >= OVERFLOW_PADDING &&
+    anchorLeft + dragBoundary.panelWidth <= vw - OVERFLOW_PADDING
+  const desiredSide: 'top' | 'bottom' = fitsTop
+    ? 'top'
+    : fitsBottom
+      ? 'bottom'
+      : anchorTop >= vh - anchorBottom
+        ? 'top'
+        : 'bottom'
+  const needsHorizontalShift = !fitsHorizontal
+  if (needsHorizontalShift || dragBoundary.shifted) {
+    dragBoundary.flipOffsetY = 0
+    dragBoundary.side = desiredSide
+    dragBoundary.startSide = desiredSide
+    dragBoundary.shifted = needsHorizontalShift
+    setOverlayTransform(transform)
+    popover.value.reposition()
+    return
+  }
+  const flipDeltaY =
+    dragBoundary.anchorHeight + dragBoundary.panelHeight + gutter * 2
+  const flipOffsetY =
+    desiredSide === dragBoundary.startSide
+      ? 0
+      : desiredSide === 'bottom'
+        ? flipDeltaY
+        : -flipDeltaY
+  dragBoundary.side = desiredSide
+  dragBoundary.flipOffsetY = flipOffsetY
+  setOverlayTransform(
+    flipOffsetY === 0 ? transform : `translate(${tx}px, ${ty + flipOffsetY}px)`,
+  )
+}
+
+const setDragWillChange = (active: boolean, target?: HTMLElement | null) => {
+  const value = active ? 'transform' : ''
+  const targetEl =
+    target || (moveableTarget.value?.$el as HTMLElement | undefined)
+  if (targetEl) targetEl.style.willChange = value
+  if (routerOverlay?.value) routerOverlay.value.style.willChange = value
+}
+
+const onDragStart = (event: any) => {
+  isDragging = true
+  setDragWillChange(true, event?.target)
+  dragBoundary = captureDragBoundary(event?.target)
+}
+
 const onDrag = (event: any) => {
   const { target, transform } = event
   target.style.transform = transform
-  setOverlayTransform(transform)
+  syncPanelTransform(transform)
   if (!isGameOverlay) {
     savePosition(event)
   }
+  moved.value++
+}
+
+const onDragEnd = (event?: any) => {
+  const boundary = dragBoundary
+  isDragging = false
+  dragBoundary = null
+  setDragWillChange(false, event?.target)
+  const targetEl =
+    event?.target || (moveableTarget.value?.$el as HTMLElement | undefined)
+  const finalTransform = targetEl?.style.transform
+  if (boundary && boundary.flipOffsetY !== 0) {
+    const positionerEl = routerOverlay?.value?.querySelector<HTMLElement>(
+      '[data-scope="popover"][data-part="positioner"]',
+    )
+    if (finalTransform) setOverlayTransform(finalTransform, true)
+    if (positionerEl) {
+      const currentY =
+        parseFloat(positionerEl.style.getPropertyValue('--y')) || 0
+      positionerEl.style.setProperty(
+        '--y',
+        `${currentY + boundary.flipOffsetY}px`,
+      )
+    }
+    if (popover.value.open) popover.value.reposition()
+  }
+  if (popover.value.open) updateHitboxes()
   moved.value++
 }
 // watch(() => messengerWindowStore.isShown, (isShown) => {
@@ -526,6 +688,9 @@ let restoreFocusTimeout: ReturnType<typeof setTimeout> | undefined
 
 onBeforeUnmount(() => {
   disposed = true
+  isDragging = false
+  dragBoundary = null
+  setDragWillChange(false)
   navigationId++
   savePosition.cancel()
   if (convertScreenPositionTimeout) clearTimeout(convertScreenPositionTimeout)

@@ -82,7 +82,7 @@ async function fixture() {
     },
   })
   const Moveable = Vue.defineComponent({
-    emits: ['drag'],
+    emits: ['dragStart', 'drag', 'dragEnd'],
     setup(_, { expose }) {
       expose({ updateTarget: vi.fn(), request: requests })
       return () => Vue.h('div', { 'data-moveable': '' })
@@ -100,12 +100,14 @@ async function fixture() {
     },
   }).outputText
   const module = { exports: {} as { default: Component } }
+  let popoverOptions: Parameters<typeof Ark.usePopover>[0]
   const imports: Record<string, unknown> = {
     vue: Vue,
     'vue-router': VueRouter,
     '@ark-ui/vue': {
       ...Ark,
       usePopover: (...args: Parameters<typeof Ark.usePopover>) => {
+        popoverOptions = args[0]
         const controller = Ark.usePopover(...args)
         return Vue.computed(() => ({
           ...controller.value,
@@ -207,6 +209,7 @@ async function fixture() {
     reposition,
     requests,
     updateHitboxes,
+    popoverOptions: () => popoverOptions,
     mounts: () => mounts,
     Moveable,
   }
@@ -476,6 +479,86 @@ describe('messenger routed popover', () => {
     expect(f.updateHitboxes).toHaveBeenCalledTimes(1)
     // Per-move repositioning restyles the whole panel subtree every frame.
     expect(f.reposition).not.toHaveBeenCalled()
+  })
+
+  it('disables layoutShift auto-updates and flips via overlay transform without mid-drag reposition', async () => {
+    const f = await fixture()
+    const options = Vue.unref(f.popoverOptions()) as {
+      positioning?: { listeners?: Record<string, boolean> }
+    }
+    expect(options?.positioning?.listeners).toEqual({
+      ancestorResize: true,
+      ancestorScroll: true,
+      elementResize: true,
+      layoutShift: false,
+    })
+
+    await f.messenger.navigateTo({ name: 'settings' })
+    await flushPromises()
+    f.updateHitboxes.mockClear()
+
+    const target = f.wrapper.get<HTMLElement>('#moveable').element
+    const anchor = f.wrapper.get<HTMLElement>('#messenger-panel-anchor').element
+    const positioner = f.portal.querySelector<HTMLElement>(
+      '[data-scope="popover"][data-part="positioner"]',
+    )!
+    positioner.style.setProperty('--y', '-316px')
+
+    // Start near the bottom of a 1024x768 viewport with a 500px panel that
+    // cannot fit on either side in the middle zone (matching a 1080p screen).
+    anchor.getBoundingClientRect = () =>
+      ({
+        left: 100,
+        top: 550,
+        right: 868,
+        bottom: 730,
+        width: 768,
+        height: 180,
+      }) as DOMRect
+    positioner.getBoundingClientRect = () =>
+      ({
+        left: 100,
+        top: 34,
+        right: 868,
+        bottom: 534,
+        width: 768,
+        height: 500,
+      }) as DOMRect
+
+    const moveable = f.wrapper.findComponent(f.Moveable).vm
+    moveable.$emit('dragStart', { target })
+    expect(target.style.willChange).toBe('transform')
+    expect(f.portal.style.willChange).toBe('transform')
+
+    // Drag into the middle zone where neither top nor bottom fully fits,
+    // staying on top-side: zero reposition calls and zero mid-drag hitbox refreshes.
+    moveable.$emit('drag', { target, transform: 'translate(140px, 300px)' })
+    expect(f.portal.style.transform).toBe('translate(140px, 300px)')
+    expect(f.reposition).not.toHaveBeenCalled()
+    expect(f.updateHitboxes).not.toHaveBeenCalled()
+
+    // Drag above the midpoint (anchorTop < vh - anchorBottom): flips to bottom
+    // purely by offsetting router-overlay by +(180 + 500 + 32) = +712px.
+    moveable.$emit('drag', { target, transform: 'translate(160px, 50px)' })
+    expect(f.portal.style.transform).toBe('translate(160px, 762px)')
+    expect(f.reposition).not.toHaveBeenCalled()
+
+    // Dragging back down flips back to top with zero reposition calls.
+    moveable.$emit('drag', { target, transform: 'translate(160px, 380px)' })
+    expect(f.portal.style.transform).toBe('translate(160px, 380px)')
+    expect(f.reposition).not.toHaveBeenCalled()
+
+    // Flip again and release: resets overlay transform, preserves visual Y on
+    // the positioner before paint, syncs Ark once, and refreshes hitboxes once.
+    moveable.$emit('drag', { target, transform: 'translate(160px, 50px)' })
+    expect(f.portal.style.transform).toBe('translate(160px, 762px)')
+    moveable.$emit('dragEnd', { target })
+    expect(target.style.willChange).toBe('')
+    expect(f.portal.style.willChange).toBe('')
+    expect(f.portal.style.transform).toBe('translate(160px, 50px)')
+    expect(positioner.style.getPropertyValue('--y')).toBe('396px')
+    expect(f.reposition).toHaveBeenCalledTimes(1)
+    expect(f.updateHitboxes).toHaveBeenCalledTimes(1)
   })
 
   it('focuses Close on opening while keeping manual dismissal and navigation buttons', async () => {
