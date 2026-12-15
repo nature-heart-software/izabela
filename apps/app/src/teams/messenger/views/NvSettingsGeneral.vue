@@ -98,7 +98,7 @@
             <NvStack>
               <NvText type="label">Allow Messenger window over taskbar</NvText>
               <NvText
-                >Extend the Messenger window across the entire screen instead of
+                >Allow dragging the Messenger window over the taskbar instead of
                 keeping it inside the work area
               </NvText>
             </NvStack>

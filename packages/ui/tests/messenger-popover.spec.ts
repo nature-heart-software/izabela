@@ -6,6 +6,7 @@ import * as VueRouter from 'vue-router'
 import * as Ark from '@ark-ui/vue'
 import { useEventListener } from '@vueuse/core'
 import { getTabStops } from '../../../apps/app/src/utils/focus'
+import * as workArea from '../../../apps/app/src/utils/work-area'
 import * as messengerConsts from '../../../apps/app/src/teams/messenger/consts'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import ts from 'typescript'
@@ -33,12 +34,24 @@ interface Messenger {
 
 // Compile the real messenger script and template, isolating only its desktop,
 // store and presentation boundaries. Router, Vue and Ark remain real.
-async function fixture() {
+async function fixture(
+  options: {
+    allowWindowOverTaskbar?: boolean
+    transform?: string
+  } = {},
+) {
   let messenger!: Messenger
   const patches = vi.fn()
   const reposition = vi.fn()
   const requests = vi.fn()
+  const moveableCalls: string[] = []
   const updateHitboxes = vi.fn()
+  const settingsStore = Vue.reactive({
+    allowWindowOverTaskbar: options.allowWindowOverTaskbar ?? false,
+    display: null as number | null,
+    displayBounds: null as Record<string, number> | null,
+  })
+  let latestMoveableProps: Record<string, any> = {}
   const Div = Vue.defineComponent({
     inheritAttrs: true,
     setup:
@@ -82,10 +95,33 @@ async function fixture() {
     },
   })
   const Moveable = Vue.defineComponent({
+    props: ['bounds', 'verticalGuidelines'],
     emits: ['dragStart', 'drag', 'dragEnd'],
-    setup(_, { expose }) {
-      expose({ updateTarget: vi.fn(), request: requests })
-      return () => Vue.h('div', { 'data-moveable': '' })
+    setup(props, { expose }) {
+      expose({
+        updateTarget: vi.fn(),
+        setState: vi.fn((next: Record<string, any>) => {
+          moveableCalls.push('setState')
+          latestMoveableProps = { ...latestMoveableProps, ...next }
+        }),
+        forceUpdate: vi.fn(() => {
+          moveableCalls.push('forceUpdate')
+        }),
+        updateRect: vi.fn((...args: any[]) => {
+          moveableCalls.push(`updateRect(${args.join(',')})`)
+        }),
+        request: (...args: any[]) => {
+          moveableCalls.push('request')
+          requests(...args)
+        },
+      })
+      return () => {
+        latestMoveableProps = {
+          bounds: props.bounds,
+          verticalGuidelines: props.verticalGuidelines,
+        }
+        return Vue.h('div', { 'data-moveable': '' })
+      }
     },
   })
   const compiled = compileScript(parse(source).descriptor, {
@@ -120,6 +156,10 @@ async function fixture() {
     },
     '@/styled-system/css': { css: () => '' },
     '@/utils/focus': { getTabStops },
+    '@/utils/work-area': workArea,
+    '@/features/settings/store': {
+      useSettingsStore: () => settingsStore,
+    },
     '@/modules/vue-hitboxes': { updateHitboxes },
     '@packages/ui': {
       NvCard: Div,
@@ -128,7 +168,7 @@ async function fixture() {
     },
     'vue3-moveable': { default: Moveable, __esModule: true },
     '@/teams/messenger/store': {
-      useMessengerStore: () => ({ $patch: patches }),
+      useMessengerStore: () => ({ position: {}, $patch: patches }),
     },
     '@/consts.ts': { isGameOverlay: false },
     '@/teams/messenger/consts': messengerConsts,
@@ -191,7 +231,7 @@ async function fixture() {
   document.body.append(portal)
   const wrapper = mount(module.exports.default, {
     attachTo: document.body,
-    props: { transform: 'translate(100px, 400px)' },
+    props: { transform: options.transform ?? 'translate(100px, 400px)' },
     global: {
       plugins: [router],
       provide: { 'router-overlay': Vue.ref(portal) },
@@ -205,10 +245,13 @@ async function fixture() {
     portal,
     router,
     messenger,
+    settingsStore,
     patches,
     reposition,
     requests,
+    moveableCalls,
     updateHitboxes,
+    moveableProps: () => latestMoveableProps,
     popoverOptions: () => popoverOptions,
     mounts: () => mounts,
     Moveable,
@@ -826,5 +869,162 @@ describe('messenger routed popover', () => {
         .get('[data-scope="popover"][data-part="anchor"]')
         .attributes('id'),
     ).toBe('messenger-panel-anchor')
+  })
+
+  it('constrains Moveable bounds to the display work area by default and clamps when toggled off', async () => {
+    const geometry: Record<string, number> = {
+      screenX: 0,
+      screenY: 0,
+      outerWidth: 1024,
+      outerHeight: 768,
+      innerWidth: 1024,
+      innerHeight: 768,
+    }
+    const screenGeometry: Record<string, number> = {
+      availLeft: 0,
+      availTop: 0,
+      availWidth: 1024,
+      availHeight: 720,
+    }
+    const restore = [
+      ...Object.keys(geometry).map((key) => [window, key] as const),
+      ...Object.keys(screenGeometry).map(
+        (key) => [window.screen, key] as const,
+      ),
+    ].map(([target, key]) => {
+      const own = Object.getOwnPropertyDescriptor(target, key)
+      const values = target === window ? geometry : screenGeometry
+      Object.defineProperty(target, key, {
+        configurable: true,
+        get: () => values[key],
+      })
+      return () =>
+        own
+          ? Object.defineProperty(target, key, own)
+          : delete (target as any)[key]
+    })
+    try {
+      const f = await fixture({
+        allowWindowOverTaskbar: false,
+        transform: 'translate(100px, 600px)',
+      })
+      // 768px viewport with 48px bottom taskbar and 12px edge padding => bottom = 708.
+      expect(f.moveableProps().bounds).toEqual({
+        left: 12,
+        right: 1012,
+        top: 12,
+        bottom: 708,
+      })
+
+      // Enabling allowWindowOverTaskbar expands bounds to the full viewport (768 - 12 = 756).
+      f.settingsStore.allowWindowOverTaskbar = true
+      await Vue.nextTick()
+      expect(f.moveableProps().bounds).toEqual({
+        left: 12,
+        right: 1012,
+        top: 12,
+        bottom: 756,
+      })
+
+      // Position the messenger over the taskbar (y=570, height=180 => bottom=750 > 708),
+      // then turn the toggle off and verify Moveable clamps it back to 708 - 180 = 528.
+      const targetEl = f.wrapper.get('#moveable').element as HTMLElement
+      targetEl.style.transform = 'translate(100px, 570px)'
+      f.requests.mockClear()
+      f.settingsStore.allowWindowOverTaskbar = false
+      await Vue.nextTick()
+      expect(f.moveableProps().bounds).toEqual({
+        left: 12,
+        right: 1012,
+        top: 12,
+        bottom: 708,
+      })
+      expect(f.requests).toHaveBeenCalledWith(
+        'draggable',
+        { x: 100, y: 528 },
+        true,
+      )
+
+      // Moving the taskbar to the left edge (62px) refreshes bounds on focus.
+      screenGeometry.availHeight = 768
+      screenGeometry.availLeft = 62
+      screenGeometry.availWidth = 962
+      window.dispatchEvent(new Event('focus'))
+      await Vue.nextTick()
+      expect(f.moveableProps().bounds).toEqual({
+        left: 74,
+        right: 1012,
+        top: 12,
+        bottom: 756,
+      })
+      expect(f.moveableProps().verticalGuidelines).toEqual([(74 + 1012) / 2])
+
+      // Switching displays while hidden must not clamp against stale cross-monitor geometry,
+      // and reopening on the new display must flush Moveable bounds before scaling proportionally.
+      let hidden = true
+      const ownHidden = Object.getOwnPropertyDescriptor(document, 'hidden')
+      Object.defineProperty(document, 'hidden', {
+        configurable: true,
+        get: () => hidden,
+      })
+      try {
+        targetEl.style.transform = 'translate(128px, 500px)'
+        f.requests.mockClear()
+        f.moveableCalls.length = 0
+        geometry.innerWidth = 3440
+        geometry.innerHeight = 1440
+        screenGeometry.availLeft = 1920
+        screenGeometry.availTop = -768
+        screenGeometry.availWidth = 3440
+        screenGeometry.availHeight = 1440
+        f.settingsStore.display = 2
+        f.settingsStore.displayBounds = {
+          x: 1920,
+          y: -768,
+          width: 3440,
+          height: 1440,
+        }
+        await delay(200)
+        expect(f.requests).not.toHaveBeenCalled()
+
+        // Reopen on the secondary 3440x1440 display: outer/screen coords now match.
+        hidden = false
+        geometry.screenX = 1920
+        geometry.screenY = -768
+        geometry.outerWidth = 3440
+        geometry.outerHeight = 1440
+        document.dispatchEvent(new Event('visibilitychange'))
+        window.dispatchEvent(new Event('resize'))
+        await Vue.nextTick()
+        await delay(80)
+
+        // Centered X on 1024px (128 + 768/2 = 512 => 50%) maps to 3440*0.5 - 384 = 1336.
+        // Centered Y on 768px (500 + 180/2 = 590 => 590/768) maps to 1440*(590/768) - 90 = 1016.25.
+        expect(f.moveableCalls.slice(0, 5)).toEqual([
+          'setState',
+          'forceUpdate',
+          'updateRect(,false,false)',
+          'request',
+          'updateRect(,false,false)',
+        ])
+        expect(f.moveableProps().bounds).toEqual({
+          left: 12,
+          right: 3428,
+          top: 12,
+          bottom: 1428,
+        })
+        expect(f.requests).toHaveBeenCalledWith(
+          'draggable',
+          { x: 1336, y: 1016.25 },
+          true,
+        )
+      } finally {
+        hidden = false
+        if (ownHidden) Object.defineProperty(document, 'hidden', ownHidden)
+        else delete (document as any).hidden
+      }
+    } finally {
+      restore.forEach((undo) => undo())
+    }
   })
 })

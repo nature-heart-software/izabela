@@ -83,6 +83,36 @@ test('never returns negative insets when the work area extends past the window',
   )
 })
 
+test('ignores disjoint stale cross-monitor geometry while a hidden window moves displays', () => {
+  const none = { top: 0, right: 0, bottom: 0, left: 0 }
+  // Stale screenX/outer* from 1920x1080 display 0 mixed with 3440x1440 display 1 avail*.
+  assert.deepEqual(
+    getWorkAreaInsets({
+      screenX: 0,
+      screenY: 0,
+      outerWidth: 1920,
+      outerHeight: 1080,
+      innerWidth: 3440,
+      innerHeight: 1440,
+      screen: { availLeft: 1920, availTop: -768, availWidth: 3440, availHeight: 1440 },
+    }),
+    none,
+  )
+  // Reverse: stale display 1 screenX/outer* mixed with display 0 avail*.
+  assert.deepEqual(
+    getWorkAreaInsets({
+      screenX: 1920,
+      screenY: -768,
+      outerWidth: 3440,
+      outerHeight: 1440,
+      innerWidth: 1920,
+      innerHeight: 1080,
+      screen: { availLeft: 0, availTop: 0, availWidth: 1920, availHeight: 1032 },
+    }),
+    none,
+  )
+})
+
 test('falls back to no insets when the geometry is unavailable', () => {
   const none = { top: 0, right: 0, bottom: 0, left: 0 }
   const base = windowOn(primary, { x: 0, y: 0, width: 1920, height: 1032 })
@@ -199,4 +229,90 @@ test('detects when the messenger comes within the margin of the toast stack', ()
   const hidden = { left: 0, top: 0, right: 0, bottom: 0 }
   assert.equal(workAreaModule.rectsOverlap([hidden], [hidden], 12), false)
   assert.equal(workAreaModule.rectsOverlap([over], [], 12), false)
+})
+
+test('computes draggable bounds inside the work area by default and full viewport when allowed over taskbar', () => {
+  const viewport = { width: 1920, height: 1080 }
+  const bottomTaskbar = { top: 0, right: 0, bottom: 48, left: 0 }
+  const leftTaskbar = { top: 0, right: 0, bottom: 0, left: 62 }
+  const topTaskbar = { top: 48, right: 0, bottom: 0, left: 0 }
+  const rightTaskbar = { top: 0, right: 62, bottom: 0, left: 0 }
+
+  assert.deepEqual(
+    { ...workAreaModule.getDraggableBounds(viewport, bottomTaskbar, 12) },
+    { left: 12, right: 1908, top: 12, bottom: 1020 },
+  )
+  assert.deepEqual(
+    { ...workAreaModule.getDraggableBounds(viewport, bottomTaskbar, 12, true) },
+    { left: 12, right: 1908, top: 12, bottom: 1068 },
+  )
+  assert.deepEqual(
+    { ...workAreaModule.getDraggableBounds(viewport, leftTaskbar, 12, false) },
+    { left: 74, right: 1908, top: 12, bottom: 1068 },
+  )
+  assert.deepEqual(
+    { ...workAreaModule.getDraggableBounds(viewport, topTaskbar, 12, false) },
+    { left: 12, right: 1908, top: 60, bottom: 1068 },
+  )
+  assert.deepEqual(
+    { ...workAreaModule.getDraggableBounds(viewport, rightTaskbar, 12, false) },
+    { left: 12, right: 1846, top: 12, bottom: 1068 },
+  )
+  // Degenerate zero viewport never produces inverted bounds.
+  assert.deepEqual(
+    {
+      ...workAreaModule.getDraggableBounds(
+        { width: 0, height: 0 },
+        bottomTaskbar,
+        12,
+        false,
+      ),
+    },
+    { left: 0, right: 0, top: 0, bottom: 0 },
+  )
+})
+
+test('clamps messenger positions back into draggable bounds without moving valid positions', () => {
+  const bounds = { left: 12, right: 1908, top: 12, bottom: 1020 }
+  const size = { width: 768, height: 160 }
+
+  assert.deepEqual(
+    {
+      ...workAreaModule.clampPositionToBounds(
+        { x: 576, y: 700 },
+        size,
+        bounds,
+      ),
+    },
+    { x: 576, y: 700 },
+  )
+  // Sitting over the taskbar (bottom = 1060 > 1020) clamps up to 1020 - 160 = 860.
+  assert.deepEqual(
+    {
+      ...workAreaModule.clampPositionToBounds(
+        { x: 576, y: 900 },
+        size,
+        bounds,
+      ),
+    },
+    { x: 576, y: 860 },
+  )
+  // Beyond left/top edges clamps to left/top bounds.
+  assert.deepEqual(
+    {
+      ...workAreaModule.clampPositionToBounds({ x: -20, y: 0 }, size, bounds),
+    },
+    { x: 12, y: 12 },
+  )
+  // Beyond right edge clamps to right - width.
+  assert.deepEqual(
+    {
+      ...workAreaModule.clampPositionToBounds(
+        { x: 1400, y: 500 },
+        size,
+        bounds,
+      ),
+    },
+    { x: 1140, y: 500 },
+  )
 })

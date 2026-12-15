@@ -503,7 +503,7 @@ for (const saved of [true, false]) {
     )
     assert.match(
       section,
-      /Extend the Messenger window across the entire screen instead of keeping it inside the work area/,
+      /Allow dragging the Messenger window over the taskbar instead of keeping it inside the work area/,
     )
     assert.equal(section.match(/data-switch/g)?.length, 1)
     assert.match(section, new RegExp(`data-model-value="${saved}"`))

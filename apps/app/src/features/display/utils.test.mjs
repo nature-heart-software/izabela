@@ -50,11 +50,11 @@ function loadWindow(filename, name, settings) {
       },
     },
     '@/features/display/utils': {
+      get boundsMatch() {
+        return loadTypescript(utilsFile).boundsMatch
+      },
       get findDisplay() {
         return loadTypescript(utilsFile).findDisplay
-      },
-      get getDisplayBounds() {
-        return loadTypescript(utilsFile).getDisplayBounds
       },
     },
     '@/electron/utils': {
@@ -98,9 +98,7 @@ for (const [team, name] of [
       positions[0],
       team === 'speech-worker'
         ? { x: secondary.bounds.x + 24, y: secondary.bounds.y + 24 }
-        : team === 'messenger'
-          ? secondary.workArea
-          : secondary.bounds,
+        : secondary.bounds,
     )
   })
 
@@ -126,9 +124,7 @@ for (const [team, name] of [
         positions[0],
         team === 'speech-worker'
           ? { x: expected.bounds.x + 24, y: expected.bounds.y + 24 }
-          : team === 'messenger'
-            ? expected.workArea
-            : expected.bounds,
+          : expected.bounds,
       )
     })
   }
@@ -150,93 +146,6 @@ test('the resolver supports ID zero and absent display inventories', () => {
   assert.equal(findDisplay([zero], 0), zero)
   assert.equal(findDisplay([], secondary.id, secondary.bounds), undefined)
   assert.equal(findDisplay([primary, secondary], null, null), undefined)
-})
-
-test('getDisplayBounds selects workArea by default and full bounds when covering the taskbar', () => {
-  const { getDisplayBounds } = loadTypescript(utilsFile)
-  assert.deepEqual(getDisplayBounds(primary), primary.workArea)
-  assert.deepEqual(getDisplayBounds(primary, false), primary.workArea)
-  assert.deepEqual(getDisplayBounds(primary, true), primary.bounds)
-  assert.deepEqual(getDisplayBounds(secondary, false), secondary.workArea)
-  assert.deepEqual(getDisplayBounds(secondary, true), secondary.bounds)
-  assert.deepEqual(
-    getDisplayBounds({ bounds: primary.bounds }, false),
-    primary.bounds,
-  )
-})
-
-test('messenger setDisplay switches between workArea and full display bounds based on allowWindowOverTaskbar', () => {
-  const filename = resolve(
-    root,
-    'teams/messenger/modules/electron-messenger-window/index.ts',
-  )
-  const settings = {
-    display: secondary.id,
-    displayBounds: secondary.bounds,
-    allowWindowOverTaskbar: false,
-  }
-  const { invoke, positions } = loadWindow(filename, 'setDisplay', settings)
-  invoke(settings.display, settings.displayBounds)
-  assert.deepEqual(positions[0], secondary.workArea)
-  settings.allowWindowOverTaskbar = true
-  invoke(settings.display, settings.displayBounds)
-  assert.deepEqual(positions[1], secondary.bounds)
-})
-
-test('toggling allowWindowOverTaskbar updates only the messenger display bounds', async () => {
-  const settings = reactive({
-    display: primary.id,
-    displayBounds: { ...secondary.bounds },
-    allowWindowOverTaskbar: false,
-  })
-  const messengerCalls = []
-  const otherCalls = []
-  const stops = []
-  const messengerWindow = {
-    isReady: () => Promise.resolve(),
-    setDisplay: (...args) => messengerCalls.push(args),
-  }
-  const otherWindow = {
-    isReady: () => Promise.resolve(),
-    setDisplay: (...args) => otherCalls.push(args),
-  }
-  const register = loadTypescript(
-    resolve(root, 'modules/electron-display/register.ts'),
-    {
-      electron: {
-        app: { whenReady: () => Promise.resolve() },
-        screen: { on() {} },
-      },
-      vue: {
-        watch: (...args) => {
-          const stop = watch(...args)
-          stops.push(stop)
-          return stop
-        },
-      },
-      '@/features/settings/store': { useSettingsStore: () => settings },
-      '@/teams/messenger/modules/electron-messenger-window': messengerWindow,
-      '@/teams/overlay/modules/electron-overlay-window': otherWindow,
-      '@/teams/speech-worker/modules/electron-speech-worker-window': otherWindow,
-    },
-  ).default
-  try {
-    await register()
-    await nextTick()
-    messengerCalls.length = 0
-    otherCalls.length = 0
-    settings.allowWindowOverTaskbar = true
-    await nextTick()
-    assert.equal(messengerCalls.length, 1)
-    assert.equal(messengerCalls[0][0], primary.id)
-    assert.deepEqual(
-      JSON.parse(JSON.stringify(messengerCalls[0][1])),
-      secondary.bounds,
-    )
-    assert.equal(otherCalls.length, 0)
-  } finally {
-    stops.forEach((stop) => stop())
-  }
 })
 
 test('selecting a reassigned ID updates windows when only the saved bounds change', async () => {

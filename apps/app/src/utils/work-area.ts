@@ -5,6 +5,13 @@ export interface WorkAreaInsets {
   left: number
 }
 
+export interface DraggableBounds {
+  left: number
+  right: number
+  top: number
+  bottom: number
+}
+
 /** Window geometry Chromium exposes; availLeft/availTop are non-standard. */
 export interface WorkAreaSource {
   screenX: number
@@ -53,6 +60,17 @@ export function getWorkAreaInsets(source: WorkAreaSource): WorkAreaInsets {
     innerHeight <= 0
   )
     return noInsets
+  // While a BrowserWindow is hidden after moving to another display, Chromium
+  // can keep stale screenX/screenY/outer* from the old monitor alongside the
+  // new monitor's screen.avail*. Ignore disjoint geometry rather than producing
+  // bogus multi-monitor insets.
+  if (
+    screenX + outerWidth <= availLeft! ||
+    availLeft! + availWidth <= screenX ||
+    screenY + outerHeight <= availTop! ||
+    availTop! + availHeight <= screenY
+  )
+    return noInsets
   const zoomX = outerWidth / innerWidth
   const zoomY = outerHeight / innerHeight
   const inset = (dips: number, zoom: number) => Math.max(0, dips) / zoom
@@ -61,6 +79,48 @@ export function getWorkAreaInsets(source: WorkAreaSource): WorkAreaInsets {
     right: inset(screenX + outerWidth - (availLeft! + availWidth), zoomX),
     bottom: inset(screenY + outerHeight - (availTop! + availHeight), zoomY),
     left: inset(availLeft! - screenX, zoomX),
+  }
+}
+
+/**
+ * Draggable bounds for the messenger within the viewport: inset by the display
+ * work area unless `allowOverTaskbar` is enabled, plus `edgePadding` on all sides.
+ */
+export function getDraggableBounds(
+  viewport: { width: number; height: number },
+  insets: WorkAreaInsets,
+  edgePadding: number,
+  allowOverTaskbar = false,
+): DraggableBounds {
+  const top = (allowOverTaskbar ? 0 : insets.top) + edgePadding
+  const right = Math.max(
+    0,
+    viewport.width - (allowOverTaskbar ? 0 : insets.right) - edgePadding,
+  )
+  const bottom = Math.max(
+    0,
+    viewport.height - (allowOverTaskbar ? 0 : insets.bottom) - edgePadding,
+  )
+  const left = (allowOverTaskbar ? 0 : insets.left) + edgePadding
+  return {
+    left: Math.min(left, right),
+    right,
+    top: Math.min(top, bottom),
+    bottom,
+  }
+}
+
+/** Clamp a messenger top-left position so an element of `size` stays inside `bounds`. */
+export function clampPositionToBounds(
+  position: { x: number; y: number },
+  size: { width: number; height: number },
+  bounds: DraggableBounds,
+): { x: number; y: number } {
+  const maxX = Math.max(bounds.left, bounds.right - size.width)
+  const maxY = Math.max(bounds.top, bounds.bottom - size.height)
+  return {
+    x: Math.min(Math.max(position.x, bounds.left), maxX),
+    y: Math.min(Math.max(position.y, bounds.top), maxY),
   }
 }
 

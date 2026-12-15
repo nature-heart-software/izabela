@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import loadTypescript from '../../../../../../tests/load-typescript.cjs'
 
-test('createMessengerWindow opens frameless on the primary display workArea without fullscreen', async () => {
+test('createMessengerWindow opens borderless on full primary display bounds so the backdrop covers fullscreen games without fullscreen-state placement quirks', async () => {
   const primaryDisplay = {
     id: 1,
     bounds: { x: 0, y: 0, width: 1920, height: 1080 },
@@ -32,12 +32,6 @@ test('createMessengerWindow opens frameless on the primary display workArea with
     async loadURL() {}
   }
 
-  const displayUtils = loadTypescript(
-    fileURLToPath(
-      new URL('../../../features/display/utils.ts', import.meta.url),
-    ),
-  )
-
   const createWindow = loadTypescript(
     fileURLToPath(new URL('./window.ts', import.meta.url)),
     {
@@ -55,25 +49,19 @@ test('createMessengerWindow opens frameless on the primary display workArea with
           startedWith = win
         },
       },
-      '@/features/display/utils': displayUtils,
     },
     { __importMetaEnv: {}, __dirname: '.' },
   ).default
 
   const win = await createWindow('messenger')
   assert.equal(createdOptions.fullscreen, undefined)
+  assert.equal(createdOptions.x, primaryDisplay.bounds.x)
+  assert.equal(createdOptions.y, primaryDisplay.bounds.y)
+  assert.equal(createdOptions.width, primaryDisplay.bounds.width)
+  assert.equal(createdOptions.height, primaryDisplay.bounds.height)
   assert.equal(createdOptions.frame, false)
   assert.equal(createdOptions.transparent, true)
-  assert.deepEqual(
-    {
-      x: createdOptions.x,
-      y: createdOptions.y,
-      width: createdOptions.width,
-      height: createdOptions.height,
-    },
-    primaryDisplay.workArea,
-  )
-  assert.deepEqual(appliedBounds, [primaryDisplay.workArea])
+  assert.deepEqual(appliedBounds, [primaryDisplay.bounds])
   win.emit('ready-to-show')
   assert.equal(startedWith, win)
 })
