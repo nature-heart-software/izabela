@@ -226,7 +226,6 @@ test('a reported provider failure becomes safe session history and clear empties
 
 test('remove closes one session error and ignores unknown or invalid ids', async () => {
   const f = fixture()
-  // Distinct messages: identical repeats are de-duplicated.
   for (const code of ['ECONNRESET', 'ENOTFOUND', 'ETIMEDOUT'])
     await f.report(Object.assign(Error(`private ${code}`), { code }), 'speech')
   const [first, second, third] = f.main.read().entries
@@ -621,7 +620,7 @@ test('paths and IP addresses are removed before a renderer report crosses IPC', 
   )
 })
 
-test('an identical error within the repeat window is not added again, while different or later ones are', () => {
+test('every reported error is added, including one identical to the last', () => {
   const f = fixture()
   const error = {
     category: 'connection',
@@ -629,60 +628,13 @@ test('an identical error within the repeat window is not added again, while diff
     provider: 'openai-speech-recognition',
     message: 'Transcription connection timed out',
   }
+  const revision = f.store.revision
   f.main.report(error)
   f.main.report({ ...error })
-  assert.equal(f.store.entries.length, 1, 'identical repeat is dropped')
-  const revision = f.store.revision
-  for (const change of [
-    { category: 'other' },
-    { operation: 'translation' },
-    { provider: 'ibm-watson-speech-recognition' },
-    { message: 'Another failure' },
-  ]) {
-    f.main.report({ ...error, ...change })
-    for (const [key, value] of Object.entries(change))
-      assert.equal(f.store.entries.at(-1)[key], value, key)
-  }
-  assert.equal(f.store.entries.length, 5, 'every different error is added')
-  assert.equal(f.store.revision, revision + 4)
-  // Only the most recent entry is compared: the original error after another one shows again.
-  f.main.report(error)
-  assert.equal(f.store.entries.length, 6)
-  f.main.report(error)
-  assert.equal(f.store.entries.length, 6)
-})
-
-test('the same error is added again once the repeat window has passed', () => {
-  const f = fixture()
-  const error = { category: 'other', operation: 'speech', provider: 'x' }
-  f.main.report(error)
-  const last = f.store.entries[0]
-  f.store.$patch({
-    entries: [
-      {
-        ...last,
-        createdAt: new Date(
-          Date.now() - f.mainModule.REPEAT_WINDOW - 1,
-        ).toISOString(),
-      },
-    ],
-  })
-  f.main.report(error)
-  assert.equal(f.store.entries.length, 2)
-  f.main.report(error)
-  assert.equal(f.store.entries.length, 2, 'the new entry starts a new window')
-})
-
-test('a cleared or removed error is not treated as on screen', () => {
-  const f = fixture()
-  const error = { category: 'other', operation: 'speech', message: 'Failed' }
-  f.main.report(error)
-  f.main.clear()
-  f.main.report(error)
-  assert.equal(f.store.entries.length, 1)
-  f.main.remove(f.store.entries[0].id)
-  f.main.report(error)
-  assert.equal(f.store.entries.length, 1)
+  f.main.report({ ...error })
+  assert.equal(f.store.entries.length, 3, 'identical repeats are each added')
+  assert.equal(new Set(f.store.entries.map((entry) => entry.id)).size, 3)
+  assert.equal(f.store.revision, revision + 3)
 })
 
 test('ElevenLabs SDK errors show the provider detail instead of the raw response body', async () => {
