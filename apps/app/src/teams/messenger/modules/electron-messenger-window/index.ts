@@ -133,7 +133,7 @@ export const ElectronMessengerWindow = () => {
           const wasVisible = window.isVisible()
           const hasDisplaySetting = Boolean(
             settingsStore &&
-              ('display' in settingsStore || 'displayBounds' in settingsStore),
+            ('display' in settingsStore || 'displayBounds' in settingsStore),
           )
           if (!wasVisible && hasDisplaySetting && settingsStore) {
             setDisplay(settingsStore.display, settingsStore.displayBounds)

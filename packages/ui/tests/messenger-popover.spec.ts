@@ -888,7 +888,9 @@ describe('messenger routed popover', () => {
     }
     const restore = [
       ...Object.keys(geometry).map((key) => [window, key] as const),
-      ...Object.keys(screenGeometry).map((key) => [window.screen, key] as const),
+      ...Object.keys(screenGeometry).map(
+        (key) => [window.screen, key] as const,
+      ),
     ].map(([target, key]) => {
       const own = Object.getOwnPropertyDescriptor(target, key)
       const values = target === window ? geometry : screenGeometry
