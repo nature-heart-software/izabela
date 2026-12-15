@@ -26,9 +26,13 @@ const secondaryDisplay = {
 function fixture({
   displays = [primaryDisplay, secondaryDisplay],
   screenToDipPoint = (point) => point,
+  clampUnresizable = false,
+  driftBoundsOnShow = null,
 } = {}) {
   const window = new EventEmitter()
   let bounds = { ...displays[0].bounds }
+  let resizable = false
+  const resizableCalls = []
   let focused = false
   let visible = false
   let destroyed = false
@@ -57,12 +61,23 @@ function fixture({
     isDestroyed: () => destroyed,
     getPosition: () => [bounds.x, bounds.y],
     getBounds: () => ({ ...bounds }),
+    setResizable(next) {
+      resizable = next
+      resizableCalls.push(next)
+    },
     setBounds(nextBounds) {
+      if (clampUnresizable && !resizable) {
+        bounds = { ...nextBounds, width: bounds.width, height: bounds.height }
+        return
+      }
       bounds = { ...nextBounds }
     },
     show() {
       const wasVisible = visible
       visible = true
+      if (!wasVisible && driftBoundsOnShow) {
+        bounds = { ...driftBoundsOnShow }
+      }
       if (!wasVisible) window.emit('show')
     },
     hide() {
@@ -193,6 +208,7 @@ function fixture({
     settings,
     focused: () => focused,
     bounds: () => ({ ...bounds }),
+    resizableCalls: () => [...resizableCalls],
     moveWindow: (display) => window.setBounds(display.bounds),
     visible: () => visible,
     paintRequests: () => paintRequests,
@@ -382,10 +398,10 @@ test('outside clicks on another display still honor hide-on-click-outside', asyn
   assert.equal(f.visible(), false)
 })
 
-test('start and setDisplay use workArea by default and full display bounds when allowWindowOverTaskbar is enabled', async () => {
+test('start and setDisplay keep the messenger window on full display bounds regardless of allowWindowOverTaskbar', async () => {
   const f = fixture()
   await f.start()
-  assert.deepEqual(f.bounds(), primaryDisplay.workArea)
+  assert.deepEqual(f.bounds(), primaryDisplay.bounds)
 
   f.settings.allowWindowOverTaskbar = true
   f.controller.setDisplay(primaryDisplay.id, primaryDisplay.bounds)
@@ -393,14 +409,28 @@ test('start and setDisplay use workArea by default and full display bounds when 
 
   f.settings.allowWindowOverTaskbar = false
   f.controller.setDisplay(secondaryDisplay.id, secondaryDisplay.bounds)
-  assert.deepEqual(f.bounds(), secondaryDisplay.workArea)
+  assert.deepEqual(f.bounds(), secondaryDisplay.bounds)
+})
 
-  // Hitboxes are offset by workArea.y (48px top taskbar on secondaryDisplay).
-  f.controller.focus('keyboard')
-  f.move(1970, 20)
-  assert.equal(f.focused(), false)
-  f.move(1970, 98)
-  assert.equal(f.focused(), true)
+test('setDisplay temporarily unlocks resizable when Windows clamps a fixed-size display switch', async () => {
+  const f = fixture({ clampUnresizable: true })
+  await f.start()
+  f.controller.setDisplay(secondaryDisplay.id, secondaryDisplay.bounds)
+  assert.deepEqual(f.bounds(), secondaryDisplay.bounds)
+  assert.deepEqual(f.resizableCalls(), [true, false])
+})
+
+test('focus re-applies configured display bounds when reopening a hidden window after a display switch', async () => {
+  const driftedBounds = { x: 0, y: 0, width: 1280, height: 1024 }
+  const f = fixture({ driftBoundsOnShow: driftedBounds })
+  await f.start()
+  f.settings.display = secondaryDisplay.id
+  f.settings.displayBounds = secondaryDisplay.bounds
+  f.controller.setDisplay(secondaryDisplay.id, secondaryDisplay.bounds)
+  assert.equal(f.visible(), false)
+  f.controller.focus('keyboard', true)
+  assert.equal(f.visible(), true)
+  assert.deepEqual(f.bounds(), secondaryDisplay.bounds)
 })
 
 test('repeated mouse movement inside a focused messenger avoids redundant store patches and foreground lookups', async () => {

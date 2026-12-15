@@ -3,14 +3,12 @@ import path from 'path'
 import { createProtocol } from '@/electron/utils'
 import { ipcMain } from 'electron-postman'
 import electronMessengerWindow from '@/teams/messenger/modules/electron-messenger-window'
-import { getDisplayBounds } from '@/features/display/utils'
 
 let window: BrowserWindow
 const createWindow = async (name: string): Promise<BrowserWindow> => {
   const primaryDisplay = screen.getPrimaryDisplay()
-  const initialBounds = getDisplayBounds(primaryDisplay)
   window = new BrowserWindow({
-    ...initialBounds,
+    ...primaryDisplay.bounds,
     show: false,
     transparent: true,
     frame: false,
@@ -28,7 +26,7 @@ const createWindow = async (name: string): Promise<BrowserWindow> => {
   window.webContents.setMaxListeners(Infinity)
 
   {
-    window.setBounds(initialBounds)
+    window.setBounds(primaryDisplay.bounds)
 
     // https://github.com/electron/electron/issues/10078#issuecomment-331581160
     window.setAlwaysOnTop(true, 'screen-saver', 1)
