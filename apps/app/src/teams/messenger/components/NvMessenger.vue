@@ -73,12 +73,7 @@
     </NvHitbox>
     <Moveable
       ref="moveable"
-      :bounds="{
-        left: MESSENGER_EDGE_PADDING,
-        right: viewport.width - MESSENGER_EDGE_PADDING,
-        top: MESSENGER_EDGE_PADDING,
-        bottom: viewport.height - MESSENGER_EDGE_PADDING,
-      }"
+      :bounds="draggableBounds"
       :dragTarget="document.querySelector('.moveable-handle')"
       :draggable="true"
       :elementGuidelines="[document.querySelector('body')]"
@@ -92,11 +87,12 @@
       }"
       :snapThreshold="16"
       :snappable="true"
-      :verticalGuidelines="[viewport.width / 2]"
+      :verticalGuidelines="[(draggableBounds.left + draggableBounds.right) / 2]"
       :className="css({ opacity: 0 })"
       target="#moveable"
+      @dragStart="onDragStart"
       @drag="onDrag"
-      @dragEnd="moved++"
+      @dragEnd="onDragEnd"
     />
     <NvSessionErrorToasts />
   </div>
@@ -124,6 +120,7 @@ import {
 } from 'vue-router'
 import NvHitbox from '@/modules/vue-hitboxes/NvHitbox.vue'
 import { useMessengerStore } from '@/teams/messenger/store'
+import { useSettingsStore } from '@/features/settings/store'
 import NvMessengerInputBar from '@/teams/messenger/components/NvMessengerInputBar.vue'
 import NvMessengerAudioBar from '@/teams/messenger/components/NvMessengerAudioBar.vue'
 import NvMessengerMessageBar from '@/teams/messenger/components/NvMessengerMessageBar.vue'
@@ -132,11 +129,16 @@ import NvMessengerHandleBar from '@/teams/messenger/components/NvMessengerHandle
 import NvMessengerNavigationBar from '@/teams/messenger/components/NvMessengerNavigationBar.vue'
 import debounce from 'lodash/debounce'
 import { useElementSize, useEventListener, useWindowSize } from '@vueuse/core'
-import throttle from 'lodash/throttle'
 import { isGameOverlay } from '@/consts.ts'
 import { MESSENGER_EDGE_PADDING } from '@/teams/messenger/consts'
 import { Popover, usePopover } from '@ark-ui/vue'
 import { getTabStops } from '@/utils/focus'
+import {
+  clampPositionToBounds,
+  getDraggableBounds,
+  getWorkAreaInsets,
+  type WorkAreaInsets,
+} from '@/utils/work-area'
 import NvSessionErrorToasts from '@/features/session-errors/NvSessionErrorToasts.vue'
 import { updateHitboxes } from '@/modules/vue-hitboxes'
 
@@ -144,6 +146,7 @@ const routerOverlay = inject<Ref<HTMLElement | undefined>>('router-overlay')
 // import gsap from 'gsap'
 // const messengerWindowStore = useMessengerWindowStore()
 const messengerStore = useMessengerStore()
+const settingsStore = useSettingsStore()
 const props = defineProps({
   width: {
     type: Number,
@@ -192,6 +195,17 @@ const popover = usePopover({
   positioning: {
     placement: 'top-start',
     gutter: tokens.spacing['4'],
+    // router-overlay carries the messenger's transform during drag. Floating
+    // UI's default layoutShift IntersectionObserver still fires on every moved
+    // pixel and rewrites --available-width/--available-height on the positioner,
+    // forcing a style recalc across the whole panel subtree every frame.
+    // Viewport-edge flip/shift during drag is triggered explicitly at boundaries.
+    listeners: {
+      ancestorResize: true,
+      ancestorScroll: true,
+      elementResize: true,
+      layoutShift: false,
+    },
   },
 })
 const { document } = window
@@ -324,22 +338,63 @@ const { width: windowWidth, height: windowHeight } = useWindowSize()
 const { width: appWidth, height: appHeight } = useElementSize(
   ref(document.getElementById('app')),
 )
-const viewport = computed(() => ({
-  width: isGameOverlay
-    ? appWidth.value
-    : Math.max(
-        windowWidth.value,
-        document.documentElement.clientWidth || 0,
-        window.innerWidth || 0,
-      ),
-  height: isGameOverlay
-    ? appHeight.value
-    : Math.max(
-        windowHeight.value,
-        document.documentElement.clientHeight || 0,
-        window.innerHeight || 0,
-      ),
-}))
+const readViewport = () => ({
+  width:
+    window.innerWidth ||
+    windowWidth.value ||
+    document.documentElement.clientWidth ||
+    0,
+  height:
+    window.innerHeight ||
+    windowHeight.value ||
+    document.documentElement.clientHeight ||
+    0,
+})
+const viewportSize = ref(readViewport())
+const refreshViewport = () => {
+  const next = readViewport()
+  if (
+    next.width !== viewportSize.value.width ||
+    next.height !== viewportSize.value.height
+  ) {
+    viewportSize.value = next
+  }
+}
+watch([windowWidth, windowHeight], refreshViewport)
+const viewport = computed(() => {
+  if (isGameOverlay) {
+    return {
+      width: appWidth.value,
+      height: appHeight.value,
+    }
+  }
+  return viewportSize.value
+})
+const noInsets: WorkAreaInsets = { top: 0, right: 0, bottom: 0, left: 0 }
+const readWorkAreaInsets = () =>
+  isGameOverlay || document.hidden ? noInsets : getWorkAreaInsets(window)
+const workAreaInsets = ref<WorkAreaInsets>(readWorkAreaInsets())
+const refreshWorkAreaInsets = () => {
+  if (!isGameOverlay && document.hidden) return
+  const next = readWorkAreaInsets()
+  const current = workAreaInsets.value
+  if (
+    next.top !== current.top ||
+    next.right !== current.right ||
+    next.bottom !== current.bottom ||
+    next.left !== current.left
+  ) {
+    workAreaInsets.value = next
+  }
+}
+const draggableBounds = computed(() =>
+  getDraggableBounds(
+    viewport.value,
+    workAreaInsets.value,
+    MESSENGER_EDGE_PADDING,
+    isGameOverlay || Boolean(settingsStore.allowWindowOverTaskbar),
+  ),
+)
 const savePosition = debounce((event: any) => {
   const { width, height, translate, transform } = event
 
@@ -349,12 +404,17 @@ const savePosition = debounce((event: any) => {
       height,
       translate,
       transform,
+      viewport: {
+        width: viewport.value.width,
+        height: viewport.value.height,
+      },
     },
   })
 }, 1000)
 
 function onHandlePointerDown(event: PointerEvent) {
   if (event.button !== 0 || event.isPrimary === false) return
+  refreshWorkAreaInsets()
   const target = event.target
   if (
     target instanceof Element &&
@@ -373,13 +433,33 @@ function onHandlePointerDown(event: PointerEvent) {
 // The routed panel lives in router-overlay, outside the moveable target. Give
 // the overlay the messenger's transform so the panel follows the drag rigidly
 // with a compositor-only change. Repositioning the popover instead rewrites
-// its --x/--y variables on every pointer move, restyling the whole panel
-// subtree each frame. Ark's autoUpdate still handles flip/shift near edges.
-const setOverlayTransform = (transform: string) => {
+// its CSS custom properties on every pointer move, restyling the whole panel
+// subtree each frame. Vertical edge flips during drag also stay compositor-only
+// via an overlay Y offset and sync back to Ark on drag end; reposition() only
+// runs mid-drag if horizontal shifting is needed.
+const OVERFLOW_PADDING = 8
+type DragBoundary = {
+  startX: number
+  startY: number
+  anchorLeft: number
+  anchorTop: number
+  anchorWidth: number
+  anchorHeight: number
+  panelWidth: number
+  panelHeight: number
+  startSide: 'top' | 'bottom'
+  side: 'top' | 'bottom'
+  flipOffsetY: number
+  shifted: boolean
+}
+let isDragging = false
+let dragBoundary: DragBoundary | null = null
+
+const setOverlayTransform = (transform: string, skipHitboxUpdate = false) => {
   const overlay = routerOverlay?.value
   if (!overlay || overlay.style.transform === transform) return
   overlay.style.transform = transform
-  if (popover.value.open) updateHitboxes()
+  if (popover.value.open && !isDragging && !skipHitboxUpdate) updateHitboxes()
 }
 watch(
   () => routerOverlay?.value,
@@ -390,13 +470,153 @@ watch(
   { immediate: true, flush: 'post' },
 )
 
+const captureDragBoundary = (
+  target?: HTMLElement | null,
+): DragBoundary | null => {
+  if (!popover.value.open) return null
+  const anchorEl = document.getElementById('messenger-panel-anchor')
+  const positionerEl = routerOverlay?.value?.querySelector<HTMLElement>(
+    '[data-scope="popover"][data-part="positioner"]',
+  )
+  if (!anchorEl || !positionerEl) return null
+  const anchorRect = anchorEl.getBoundingClientRect()
+  const panelRect = positionerEl.getBoundingClientRect()
+  if (!panelRect.width || !panelRect.height) return null
+  const side: 'top' | 'bottom' =
+    panelRect.top >= anchorRect.bottom - 1 ? 'bottom' : 'top'
+  const shifted = Math.abs(panelRect.left - anchorRect.left) > 1
+  const { x: startX, y: startY } = parseTransform(
+    target?.style.transform ||
+      (moveableTarget.value?.$el as HTMLElement | undefined)?.style.transform ||
+      props.transform ||
+      null,
+  )
+  return {
+    startX,
+    startY,
+    anchorLeft: anchorRect.left,
+    anchorTop: anchorRect.top,
+    anchorWidth: anchorRect.width,
+    anchorHeight: anchorRect.height,
+    panelWidth: panelRect.width,
+    panelHeight: panelRect.height,
+    startSide: side,
+    side,
+    flipOffsetY: 0,
+    shifted,
+  }
+}
+
+const syncPanelTransform = (transform: string) => {
+  if (!popover.value.open || !dragBoundary) {
+    setOverlayTransform(transform)
+    return
+  }
+  const { x: tx, y: ty } = parseTransform(transform)
+  const dx = tx - dragBoundary.startX
+  const dy = ty - dragBoundary.startY
+  const anchorTop = dragBoundary.anchorTop + dy
+  const anchorBottom = anchorTop + dragBoundary.anchorHeight
+  const anchorLeft = dragBoundary.anchorLeft + dx
+  const { width: vw, height: vh } = viewport.value
+  const gutter = tokens.spacing['4']
+  const fitsTop =
+    anchorTop - gutter - dragBoundary.panelHeight >= OVERFLOW_PADDING
+  const fitsBottom =
+    anchorBottom + gutter + dragBoundary.panelHeight <= vh - OVERFLOW_PADDING
+  const fitsHorizontal =
+    anchorLeft >= OVERFLOW_PADDING &&
+    anchorLeft + dragBoundary.panelWidth <= vw - OVERFLOW_PADDING
+  const desiredSide: 'top' | 'bottom' = fitsTop
+    ? 'top'
+    : fitsBottom
+      ? 'bottom'
+      : anchorTop >= vh - anchorBottom
+        ? 'top'
+        : 'bottom'
+  const needsHorizontalShift = !fitsHorizontal
+  if (needsHorizontalShift || dragBoundary.shifted) {
+    dragBoundary.flipOffsetY = 0
+    dragBoundary.side = desiredSide
+    dragBoundary.startSide = desiredSide
+    dragBoundary.shifted = needsHorizontalShift
+    setOverlayTransform(transform)
+    popover.value.reposition()
+    return
+  }
+  const flipDeltaY =
+    dragBoundary.anchorHeight + dragBoundary.panelHeight + gutter * 2
+  const flipOffsetY =
+    desiredSide === dragBoundary.startSide
+      ? 0
+      : desiredSide === 'bottom'
+        ? flipDeltaY
+        : -flipDeltaY
+  dragBoundary.side = desiredSide
+  dragBoundary.flipOffsetY = flipOffsetY
+  setOverlayTransform(
+    flipOffsetY === 0 ? transform : `translate(${tx}px, ${ty + flipOffsetY}px)`,
+  )
+}
+
+const setDragWillChange = (active: boolean, target?: HTMLElement | null) => {
+  const value = active ? 'transform' : ''
+  const targetEl =
+    target || (moveableTarget.value?.$el as HTMLElement | undefined)
+  if (targetEl) targetEl.style.willChange = value
+  if (routerOverlay?.value) routerOverlay.value.style.willChange = value
+}
+
+const onDragStart = (event: any) => {
+  if (syncPositionTimeout) {
+    clearTimeout(syncPositionTimeout)
+    syncPositionTimeout = null
+  }
+  isDragging = true
+  setDragWillChange(true, event?.target)
+  dragBoundary = captureDragBoundary(event?.target)
+}
+
 const onDrag = (event: any) => {
   const { target, transform } = event
   target.style.transform = transform
-  setOverlayTransform(transform)
-  if (!isGameOverlay) {
+  syncPanelTransform(transform)
+  if (!isGameOverlay && !document.hidden) {
+    if (viewport.value.width > 0 && viewport.value.height > 0) {
+      previousWindowSize.value = {
+        width: viewport.value.width,
+        height: viewport.value.height,
+      }
+    }
     savePosition(event)
   }
+  moved.value++
+}
+
+const onDragEnd = (event?: any) => {
+  const boundary = dragBoundary
+  isDragging = false
+  dragBoundary = null
+  setDragWillChange(false, event?.target)
+  const targetEl =
+    event?.target || (moveableTarget.value?.$el as HTMLElement | undefined)
+  const finalTransform = targetEl?.style.transform
+  if (boundary && boundary.flipOffsetY !== 0) {
+    const positionerEl = routerOverlay?.value?.querySelector<HTMLElement>(
+      '[data-scope="popover"][data-part="positioner"]',
+    )
+    if (finalTransform) setOverlayTransform(finalTransform, true)
+    if (positionerEl) {
+      const currentY =
+        parseFloat(positionerEl.style.getPropertyValue('--y')) || 0
+      positionerEl.style.setProperty(
+        '--y',
+        `${currentY + boundary.flipOffsetY}px`,
+      )
+    }
+    if (popover.value.open) popover.value.reposition()
+  }
+  if (popover.value.open) updateHitboxes()
   moved.value++
 }
 // watch(() => messengerWindowStore.isShown, (isShown) => {
@@ -413,9 +633,20 @@ const onDrag = (event: any) => {
 //     })
 //   }
 // })
+const savedViewport = (
+  messengerStore.position as {
+    viewport?: { width: number; height: number }
+  } | null
+)?.viewport
 const previousWindowSize = ref<{ width: number; height: number }>({
-  width: viewport.value.width,
-  height: viewport.value.height,
+  width:
+    savedViewport?.width ||
+    settingsStore.displayBounds?.width ||
+    viewport.value.width,
+  height:
+    savedViewport?.height ||
+    settingsStore.displayBounds?.height ||
+    viewport.value.height,
 })
 
 function parseTransform(transform: string | null) {
@@ -436,52 +667,112 @@ function parseTransform(transform: string | null) {
 const { width: moveableTargetWidth, height: moveableTargetHeight } =
   useElementSize(moveableTarget)
 
-let convertScreenPositionTimeout = null
+let syncPositionTimeout: ReturnType<typeof setTimeout> | null = null
+let needsInitialPosition = !props.transform
 
-function convertScreenPosition() {
-  const { width: previousWindowWidth, height: previousWindowHeight } =
-    previousWindowSize.value
+const requestMoveablePosition = (x: number, y: number) => {
+  if (!moveable.value) return
+  const bounds = draggableBounds.value
+  // vue3-moveable forwards prop updates via setState and updateRect() defaults
+  // to isSetState = true, both of which moveable batches asynchronously. Flush
+  // bounds and refresh Moveable's cached rect synchronously (isSetState = false)
+  // before and after request() so getRect() is never a move behind.
+  moveable.value.setState?.({
+    bounds,
+    verticalGuidelines: [(bounds.left + bounds.right) / 2],
+  })
+  moveable.value.forceUpdate?.()
+  moveable.value.updateRect?.('', false, false)
+  moveable.value.request(
+    'draggable',
+    {
+      x,
+      y,
+    },
+    true,
+  )
+  moveable.value.updateRect?.('', false, false)
+}
+
+const syncMessengerPosition = () => {
+  if (isGameOverlay || isDragging || document.hidden || !moveable.value) return
+  refreshViewport()
+  refreshWorkAreaInsets()
   const currentWindowWidth = viewport.value.width
   const currentWindowHeight = viewport.value.height
-  if (
-    previousWindowWidth !== currentWindowWidth ||
-    previousWindowHeight !== currentWindowHeight
-  ) {
-    const { x: currentXValue, y: currentYValue } = parseTransform(
-      props.transform,
-    )
-    const currentCenteredXValue = currentXValue + moveableTargetWidth.value / 2
-    const currentCenteredYValue = currentYValue + moveableTargetHeight.value / 2
-    const previousCenteredXPercentage =
-      currentCenteredXValue / previousWindowWidth
-    const previousCenteredYPercentage =
-      currentCenteredYValue / previousWindowHeight
-    const newXValue =
-      currentWindowWidth * previousCenteredXPercentage -
-      moveableTargetWidth.value / 2
-    const newYValue =
-      currentWindowHeight * previousCenteredYPercentage -
-      moveableTargetHeight.value / 2
-    if (convertScreenPositionTimeout) clearTimeout(convertScreenPositionTimeout)
-    convertScreenPositionTimeout = setTimeout(() => {
-      if (moveable.value) {
-        moveable.value.request(
-          'draggable',
-          {
-            x: newXValue,
-            y: newYValue,
-          },
-          true,
-        )
-      }
+  if (currentWindowWidth <= 0 || currentWindowHeight <= 0) return
 
-      previousWindowSize.value = {
-        width: currentWindowWidth,
-        height: currentWindowHeight,
-      }
-      convertScreenPositionTimeout = null
-    }, 1000)
+  const targetEl = moveableTarget.value?.$el as HTMLElement | undefined
+  if (!targetEl) return
+  const rect = targetEl.getBoundingClientRect()
+  const width = rect.width || moveableTargetWidth.value
+  const height = rect.height || moveableTargetHeight.value
+  if (width <= 0 || height <= 0) return
+
+  const transform = targetEl.style.transform || props.transform
+  if (!transform) {
+    previousWindowSize.value = {
+      width: currentWindowWidth,
+      height: currentWindowHeight,
+    }
+    if (needsInitialPosition) {
+      needsInitialPosition = false
+      const bounds = draggableBounds.value
+      const initial = clampPositionToBounds(
+        {
+          x: (bounds.left + bounds.right) / 2 - width / 2,
+          y: currentWindowHeight - height - 60,
+        },
+        { width, height },
+        bounds,
+      )
+      requestMoveablePosition(initial.x, initial.y)
+    }
+    return
   }
+  needsInitialPosition = false
+
+  const current = parseTransform(transform)
+  const { width: previousWindowWidth, height: previousWindowHeight } =
+    previousWindowSize.value
+  let desiredX = current.x
+  let desiredY = current.y
+
+  if (
+    previousWindowWidth > 0 &&
+    previousWindowHeight > 0 &&
+    (previousWindowWidth !== currentWindowWidth ||
+      previousWindowHeight !== currentWindowHeight)
+  ) {
+    const previousCenteredXPercentage =
+      (current.x + width / 2) / previousWindowWidth
+    const previousCenteredYPercentage =
+      (current.y + height / 2) / previousWindowHeight
+    desiredX = currentWindowWidth * previousCenteredXPercentage - width / 2
+    desiredY = currentWindowHeight * previousCenteredYPercentage - height / 2
+  }
+
+  previousWindowSize.value = {
+    width: currentWindowWidth,
+    height: currentWindowHeight,
+  }
+
+  const clamped = clampPositionToBounds(
+    { x: desiredX, y: desiredY },
+    { width, height },
+    draggableBounds.value,
+  )
+  if (clamped.x === current.x && clamped.y === current.y) return
+  requestMoveablePosition(clamped.x, clamped.y)
+}
+
+const scheduleSyncMessengerPosition = (delayMs = 50) => {
+  if (isGameOverlay || document.hidden) return
+  if (syncPositionTimeout) clearTimeout(syncPositionTimeout)
+  syncPositionTimeout = setTimeout(() => {
+    syncPositionTimeout = null
+    syncMessengerPosition()
+  }, delayMs)
 }
 
 let setGameOverlayMessengerPositionTimeout = null
@@ -508,11 +799,52 @@ function setGameOverlayMessengerPosition() {
   }, 1000)
 }
 
-useEventListener(
-  'resize',
-  throttle(() => {
-    convertScreenPosition()
-  }, 500),
+watch(
+  draggableBounds,
+  () => {
+    syncMessengerPosition()
+  },
+  { flush: 'post' },
+)
+
+useEventListener('resize', () => {
+  if (document.hidden) return
+  refreshViewport()
+  refreshWorkAreaInsets()
+  scheduleSyncMessengerPosition(50)
+})
+
+useEventListener(window, 'focus', () => {
+  if (document.hidden) return
+  refreshViewport()
+  refreshWorkAreaInsets()
+  scheduleSyncMessengerPosition(50)
+})
+
+useEventListener(document, 'visibilitychange', () => {
+  if (document.hidden) {
+    if (syncPositionTimeout) {
+      clearTimeout(syncPositionTimeout)
+      syncPositionTimeout = null
+    }
+    return
+  }
+  refreshViewport()
+  refreshWorkAreaInsets()
+  scheduleSyncMessengerPosition(50)
+})
+
+let displayChangeRefreshTimeout: ReturnType<typeof setTimeout> | undefined
+watch(
+  () => [settingsStore.display, settingsStore.displayBounds],
+  () => {
+    if (isGameOverlay || document.hidden) return
+    clearTimeout(displayChangeRefreshTimeout)
+    displayChangeRefreshTimeout = setTimeout(() => {
+      syncMessengerPosition()
+    }, 150)
+  },
+  { deep: true },
 )
 
 watch([appWidth, appHeight], () => {
@@ -526,11 +858,15 @@ let restoreFocusTimeout: ReturnType<typeof setTimeout> | undefined
 
 onBeforeUnmount(() => {
   disposed = true
+  isDragging = false
+  dragBoundary = null
+  setDragWillChange(false)
   navigationId++
   savePosition.cancel()
-  if (convertScreenPositionTimeout) clearTimeout(convertScreenPositionTimeout)
+  if (syncPositionTimeout) clearTimeout(syncPositionTimeout)
   if (setGameOverlayMessengerPositionTimeout)
     clearTimeout(setGameOverlayMessengerPositionTimeout)
+  clearTimeout(displayChangeRefreshTimeout)
   clearTimeout(initialPositionTimeout)
   clearTimeout(restoreFocusTimeout)
 })
@@ -557,24 +893,14 @@ onMounted(() => {
   moveable.value.updateTarget()
 
   initialPositionTimeout = setTimeout(() => {
-    if (!props.transform) {
-      const rect = moveableTargetEl?.getBoundingClientRect()
-      if (!rect) return
-      const { width, height } = rect
-      moveable.value.request(
-        'draggable',
-        {
-          x: viewport.value.width / 2 - width / 2,
-          y: viewport.value.height - height - 60,
-        },
-        true,
-      )
-    }
+    if (document.hidden) return
+    syncMessengerPosition()
     /* This fixes focus on focusable elements. Focus won't work unless
      * the window has been dragged once with draggable for some reasons
      * */
     moveable.value.request('draggable', { deltaX: 0, deltaY: -1 }, true)
     restoreFocusTimeout = setTimeout(() => {
+      if (document.hidden || !moveable.value) return
       moveable.value.request('draggable', { deltaX: 0, deltaY: 1 }, true)
     }, 1000)
   }, 1000)

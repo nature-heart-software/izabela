@@ -271,3 +271,31 @@ test('a saved disabled error notifications setting survives hydration and persis
   assert.equal(writes.at(-1)?.state.enableErrorNotifications, true)
   assert.equal(writes.at(-1)?.state.theme, 'dark')
 })
+
+test('allowWindowOverTaskbar defaults to false for a fresh install', async () => {
+  const { settings } = await hydrateSettings(undefined)
+  assert.equal(settings.allowWindowOverTaskbar, false)
+})
+
+test('older saved settings without allowWindowOverTaskbar hydrate as false and keep their values', async () => {
+  const { settings } = await hydrateSettings({
+    theme: 'dark',
+    hideWindowOnClickOutside: false,
+  })
+  assert.equal(settings.allowWindowOverTaskbar, false)
+  assert.equal(settings.theme, 'dark')
+  assert.equal(settings.hideWindowOnClickOutside, false)
+})
+
+test('a saved allowWindowOverTaskbar setting survives hydration and persists changes', async () => {
+  const { settings, writes } = await hydrateSettings({
+    theme: 'dark',
+    allowWindowOverTaskbar: true,
+  })
+  assert.equal(settings.allowWindowOverTaskbar, true)
+  settings.$patch({ allowWindowOverTaskbar: false })
+  await new Promise((resolve) => setTimeout(resolve))
+  assert.equal(writes.at(-1)?.name, 'electron-pinia-settings')
+  assert.equal(writes.at(-1)?.state.allowWindowOverTaskbar, false)
+  assert.equal(writes.at(-1)?.state.theme, 'dark')
+})

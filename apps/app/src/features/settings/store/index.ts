@@ -42,6 +42,7 @@ export const useSettingsStore = defineStore(
     const messageMode = ref<'sentence' | 'word'>('sentence')
     const display = ref<Electron.Display['id'] | null>(null)
     const displayBounds = ref<Electron.Rectangle | null>(null)
+    const allowWindowOverTaskbar = ref(false)
     const hideWindowOnMessage = ref(false)
     const hideWindowOnClickOutside = ref(true)
     const clearMessageOnWindowHide = ref(false)
@@ -243,6 +244,7 @@ export const useSettingsStore = defineStore(
       messageMode,
       display,
       displayBounds,
+      allowWindowOverTaskbar,
       keybindings,
       hideWindowOnMessage,
       universalApiKey,

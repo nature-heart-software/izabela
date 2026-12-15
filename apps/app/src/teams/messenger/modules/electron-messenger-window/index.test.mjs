@@ -4,23 +4,35 @@ import { EventEmitter } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import loadTypescript from '../../../../../../../tests/load-typescript.cjs'
 
+const displayUtils = loadTypescript(
+  fileURLToPath(
+    new URL('../../../../features/display/utils.ts', import.meta.url),
+  ),
+)
+
 const primaryDisplay = {
   id: 1,
   bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+  workArea: { x: 0, y: 0, width: 1920, height: 1032 },
   scaleFactor: 1,
 }
 const secondaryDisplay = {
   id: 2,
   bounds: { x: 1920, y: 0, width: 1280, height: 1024 },
+  workArea: { x: 1920, y: 48, width: 1280, height: 976 },
   scaleFactor: 1,
 }
 
 function fixture({
   displays = [primaryDisplay, secondaryDisplay],
   screenToDipPoint = (point) => point,
+  clampUnresizable = false,
+  driftBoundsOnShow = null,
 } = {}) {
   const window = new EventEmitter()
   let bounds = { ...displays[0].bounds }
+  let resizable = false
+  const resizableCalls = []
   let focused = false
   let visible = false
   let destroyed = false
@@ -30,22 +42,42 @@ function fixture({
   let altDown = false
   let mouse
   const timers = []
-  const store = { $patch() {} }
+  let patches = 0
+  let foregroundLookups = 0
+  const store = {
+    focusContext: 'mouse',
+    $patch(next) {
+      patches++
+      Object.assign(store, next)
+    },
+  }
   const settings = {
     $whenReady: () => Promise.resolve(),
     hideWindowOnClickOutside: false,
+    allowWindowOverTaskbar: false,
   }
   Object.assign(window, {
     isVisible: () => visible,
     isDestroyed: () => destroyed,
     getPosition: () => [bounds.x, bounds.y],
     getBounds: () => ({ ...bounds }),
+    setResizable(next) {
+      resizable = next
+      resizableCalls.push(next)
+    },
     setBounds(nextBounds) {
+      if (clampUnresizable && !resizable) {
+        bounds = { ...nextBounds, width: bounds.width, height: bounds.height }
+        return
+      }
       bounds = { ...nextBounds }
     },
     show() {
       const wasVisible = visible
       visible = true
+      if (!wasVisible && driftBoundsOnShow) {
+        bounds = { ...driftBoundsOnShow }
+      }
       if (!wasVisible) window.emit('show')
     },
     hide() {
@@ -94,7 +126,10 @@ function fixture({
                 x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height,
             ),
           getDisplayMatching: ({ x, y }) =>
-            displays.find(({ bounds: b }) => b.x === x && b.y === y),
+            displays.find(
+              ({ bounds: b }) =>
+                x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height,
+            ),
           getAllDisplays: () => displays,
           getPrimaryDisplay: () => displays[0],
         },
@@ -131,14 +166,19 @@ function fixture({
         }),
       },
       '@/modules/electron-dialog': { dialogsMap: new Map() },
-      '@/features/display/utils': { findDisplay: () => undefined },
+      '@/features/display/utils': displayUtils,
       '@/modules/electron-updater/restart': {
         restartApp: () => {
           restarts++
         },
       },
       'win-control': {
-        Window: { getForeground: () => ({ getPid: () => 42 }) },
+        Window: {
+          getForeground: () => {
+            foregroundLookups++
+            return { getPid: () => 42 }
+          },
+        },
       },
     },
     { setTimeout: (fn) => timers.push(fn) },
@@ -147,6 +187,8 @@ function fixture({
   return {
     controller,
     restarts: () => restarts,
+    patches: () => patches,
+    foregroundLookups: () => foregroundLookups,
     start: async () => {
       controller.start(window)
       await Promise.resolve()
@@ -165,6 +207,8 @@ function fixture({
     click: (x, y) => mouse?.('left-down', x, y),
     settings,
     focused: () => focused,
+    bounds: () => ({ ...bounds }),
+    resizableCalls: () => [...resizableCalls],
     moveWindow: (display) => window.setBounds(display.bounds),
     visible: () => visible,
     paintRequests: () => paintRequests,
@@ -352,4 +396,53 @@ test('outside clicks on another display still honor hide-on-click-outside', asyn
   await Promise.resolve()
   assert.equal(f.focused(), false)
   assert.equal(f.visible(), false)
+})
+
+test('start and setDisplay keep the messenger window on full display bounds regardless of allowWindowOverTaskbar', async () => {
+  const f = fixture()
+  await f.start()
+  assert.deepEqual(f.bounds(), primaryDisplay.bounds)
+
+  f.settings.allowWindowOverTaskbar = true
+  f.controller.setDisplay(primaryDisplay.id, primaryDisplay.bounds)
+  assert.deepEqual(f.bounds(), primaryDisplay.bounds)
+
+  f.settings.allowWindowOverTaskbar = false
+  f.controller.setDisplay(secondaryDisplay.id, secondaryDisplay.bounds)
+  assert.deepEqual(f.bounds(), secondaryDisplay.bounds)
+})
+
+test('setDisplay temporarily unlocks resizable when Windows clamps a fixed-size display switch', async () => {
+  const f = fixture({ clampUnresizable: true })
+  await f.start()
+  f.controller.setDisplay(secondaryDisplay.id, secondaryDisplay.bounds)
+  assert.deepEqual(f.bounds(), secondaryDisplay.bounds)
+  assert.deepEqual(f.resizableCalls(), [true, false])
+})
+
+test('focus re-applies configured display bounds when reopening a hidden window after a display switch', async () => {
+  const driftedBounds = { x: 0, y: 0, width: 1280, height: 1024 }
+  const f = fixture({ driftBoundsOnShow: driftedBounds })
+  await f.start()
+  f.settings.display = secondaryDisplay.id
+  f.settings.displayBounds = secondaryDisplay.bounds
+  f.controller.setDisplay(secondaryDisplay.id, secondaryDisplay.bounds)
+  assert.equal(f.visible(), false)
+  f.controller.focus('keyboard', true)
+  assert.equal(f.visible(), true)
+  assert.deepEqual(f.bounds(), secondaryDisplay.bounds)
+})
+
+test('repeated mouse movement inside a focused messenger avoids redundant store patches and foreground lookups', async () => {
+  const f = fixture()
+  await f.start()
+  f.controller.focus('mouse')
+  const patchesAfterFocus = f.patches()
+  const lookupsAfterFocus = f.foregroundLookups()
+  f.move(20, 20)
+  f.move(30, 30)
+  f.move(40, 40)
+  assert.equal(f.focused(), true)
+  assert.equal(f.patches(), patchesAfterFocus)
+  assert.equal(f.foregroundLookups(), lookupsAfterFocus)
 })

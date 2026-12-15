@@ -175,6 +175,7 @@ async function renderSettings(disabled, savedAutoUpdate, initial = {}) {
     updateChannel: 'beta',
     keybindings: {},
     enableErrorNotifications: initial.enableErrorNotifications ?? true,
+    allowWindowOverTaskbar: initial.allowWindowOverTaskbar ?? false,
     $patch: (value) => {
       patches.push(value)
       Object.assign(settingsStore, value)
@@ -465,9 +466,13 @@ for (const saved of [true, false]) {
     const result = await renderSettings(undefined, true, {
       enableErrorNotifications: saved,
     })
+    assert.ok(
+      result.html.indexOf('Background dim opacity') <
+        result.html.indexOf('Error notifications'),
+    )
     const section = result.html.slice(
       result.html.indexOf('Error notifications'),
-      result.html.indexOf('Background dim opacity'),
+      result.html.indexOf('Allow Messenger window over taskbar'),
     )
     assert.match(
       section,
@@ -481,6 +486,33 @@ for (const saved of [true, false]) {
     assert.deepEqual(
       result.patches.map((patch) => ({ ...patch })),
       [{ enableErrorNotifications: !saved }],
+    )
+  })
+
+  test(`allow Messenger window over taskbar switch renders saved ${saved} and toggling it updates the store`, async () => {
+    const result = await renderSettings(undefined, true, {
+      allowWindowOverTaskbar: saved,
+    })
+    assert.ok(
+      result.html.indexOf('Error notifications') <
+        result.html.indexOf('Allow Messenger window over taskbar'),
+    )
+    const section = result.html.slice(
+      result.html.indexOf('Allow Messenger window over taskbar'),
+      result.html.indexOf('Shortcuts'),
+    )
+    assert.match(
+      section,
+      /Allow dragging the Messenger window over the taskbar instead of keeping it inside the work area/,
+    )
+    assert.equal(section.match(/data-switch/g)?.length, 1)
+    assert.match(section, new RegExp(`data-model-value="${saved}"`))
+    assert.deepEqual(result.patches, [])
+    result.invokeUpdate('allowWindowOverTaskbar', !saved)
+    assert.equal(result.settingsStore.allowWindowOverTaskbar, !saved)
+    assert.deepEqual(
+      result.patches.map((patch) => ({ ...patch })),
+      [{ allowWindowOverTaskbar: !saved }],
     )
   })
 }

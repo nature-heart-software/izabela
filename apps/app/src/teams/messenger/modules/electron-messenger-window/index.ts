@@ -14,7 +14,7 @@ import gameOverlay from '@/electron/game-overlay.ts'
 import { focusWindow } from 'forcefocus'
 import koffi from 'koffi'
 import { dialogsMap } from '@/modules/electron-dialog'
-import { findDisplay } from '@/features/display/utils'
+import { boundsMatch, findDisplay } from '@/features/display/utils'
 import { restartApp } from '@/modules/electron-updater/restart'
 
 export const ElectronMessengerWindow = () => {
@@ -96,13 +96,20 @@ export const ElectronMessengerWindow = () => {
 
   const focus = (context: 'mouse' | 'keyboard', native = false) =>
     new Promise((_, reject) => {
-      const foregroundWindowPid = WinControl?.getForeground()?.getPid()
-      const isProcessHooked = gameOverlay.isProcessHooked(foregroundWindowPid)
-      if (isProcessHooked && !gameOverlay.intercepting) {
-        gameOverlay.startIntercept()
-        return
+      if (!isFocused || context !== 'mouse') {
+        const foregroundWindowPid = WinControl?.getForeground()?.getPid()
+        const isProcessHooked = gameOverlay.isProcessHooked(foregroundWindowPid)
+        if (isProcessHooked && !gameOverlay.intercepting) {
+          gameOverlay.startIntercept()
+          return
+        }
       }
-      messengerWindowStore?.$patch({ focusContext: context })
+      if (
+        messengerWindowStore &&
+        messengerWindowStore.focusContext !== context
+      ) {
+        messengerWindowStore.$patch({ focusContext: context })
+      }
       const window = getWindow()
       if (window) {
         if (!isFocused) {
@@ -123,9 +130,20 @@ export const ElectronMessengerWindow = () => {
           isFocused = true
 
           /* order matters */
+          const wasVisible = window.isVisible()
+          const hasDisplaySetting = Boolean(
+            settingsStore &&
+            ('display' in settingsStore || 'displayBounds' in settingsStore),
+          )
+          if (!wasVisible && hasDisplaySetting && settingsStore) {
+            setDisplay(settingsStore.display, settingsStore.displayBounds)
+          }
           window.setFocusable(true) // Fixes alwaysOnTop going in the background sometimes for some reasons
           window.setIgnoreMouseEvents(false)
           window.show() // Fixes focus properly with Hardware Acceleration for some reasons
+          if (!wasVisible && hasDisplaySetting && settingsStore) {
+            setDisplay(settingsStore.display, settingsStore.displayBounds)
+          }
           window.focus() // needed for immediate focus in case the window is already shown
         }
       } else {
@@ -289,7 +307,21 @@ export const ElectronMessengerWindow = () => {
       const allDisplays = screen.getAllDisplays()
       const primaryDisplay = screen.getPrimaryDisplay()
       const display = findDisplay(allDisplays, id, boundsHint) || primaryDisplay
+      const currentBounds =
+        typeof window.getBounds === 'function' ? window.getBounds() : null
+      if (currentBounds && boundsMatch(currentBounds, display.bounds)) return
       window.setBounds(display.bounds)
+      const appliedBounds =
+        typeof window.getBounds === 'function' ? window.getBounds() : null
+      if (
+        appliedBounds &&
+        !boundsMatch(appliedBounds, display.bounds) &&
+        typeof window.setResizable === 'function'
+      ) {
+        window.setResizable(true)
+        window.setBounds(display.bounds)
+        window.setResizable(false)
+      }
     }
   }
   const zoomIn = () => {
@@ -369,7 +401,7 @@ export const ElectronMessengerWindow = () => {
     hitboxesStore = useHitboxesStore()
     registeredWindow = window
     settingsStore.$whenReady().then(() => {
-      setDisplay(localSettingsStore.display)
+      setDisplay(localSettingsStore.display, localSettingsStore.displayBounds)
     })
     ready.resolve(window)
     WinControl = require('win-control').Window

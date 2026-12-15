@@ -6,9 +6,10 @@ import electronMessengerWindow from '@/teams/messenger/modules/electron-messenge
 
 let window: BrowserWindow
 const createWindow = async (name: string): Promise<BrowserWindow> => {
+  const primaryDisplay = screen.getPrimaryDisplay()
   window = new BrowserWindow({
+    ...primaryDisplay.bounds,
     show: false,
-    fullscreen: true,
     transparent: true,
     frame: false,
     resizable: false,
@@ -25,7 +26,6 @@ const createWindow = async (name: string): Promise<BrowserWindow> => {
   window.webContents.setMaxListeners(Infinity)
 
   {
-    const primaryDisplay = screen.getPrimaryDisplay()
     window.setBounds(primaryDisplay.bounds)
 
     // https://github.com/electron/electron/issues/10078#issuecomment-331581160

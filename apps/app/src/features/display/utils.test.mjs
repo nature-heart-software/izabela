@@ -12,10 +12,12 @@ const utilsFile = resolve(root, 'features/display/utils.ts')
 const primary = {
   id: 2,
   bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+  workArea: { x: 0, y: 0, width: 1920, height: 1032 },
 }
 const secondary = {
   id: 22,
   bounds: { x: 1920, y: 0, width: 1920, height: 1080 },
+  workArea: { x: 1982, y: 0, width: 1858, height: 1080 },
 }
 
 function loadWindow(filename, name, settings) {
@@ -48,6 +50,9 @@ function loadWindow(filename, name, settings) {
       },
     },
     '@/features/display/utils': {
+      get boundsMatch() {
+        return loadTypescript(utilsFile).boundsMatch
+      },
       get findDisplay() {
         return loadTypescript(utilsFile).findDisplay
       },

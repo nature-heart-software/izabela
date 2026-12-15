@@ -49,23 +49,6 @@
             />
           </NvGroup>
           <NvDivider direction="horizontal" />
-          <NvGroup :spacing="5" align="start" justify="apart" no-wrap>
-            <NvStack>
-              <NvText type="label">Error notifications</NvText>
-              <NvText
-                >Show a notification when a provider or network error occurs
-              </NvText>
-            </NvStack>
-            <NvSwitch
-              :modelValue="settingsStore.enableErrorNotifications"
-              :class="css({ flexShrink: 0 })"
-              @update:modelValue="
-                (value) =>
-                  settingsStore.$patch({ enableErrorNotifications: value })
-              "
-            />
-          </NvGroup>
-          <NvDivider direction="horizontal" />
           <NvGroup :spacing="5" justify="apart" no-wrap>
             <NvStack>
               <NvText type="label">Background dim opacity</NvText>
@@ -92,6 +75,41 @@
                 "
               />
             </NvGroup>
+          </NvGroup>
+          <NvDivider direction="horizontal" />
+          <NvGroup :spacing="5" align="start" justify="apart" no-wrap>
+            <NvStack>
+              <NvText type="label">Error notifications</NvText>
+              <NvText
+                >Show a notification when a provider or network error occurs
+              </NvText>
+            </NvStack>
+            <NvSwitch
+              :modelValue="settingsStore.enableErrorNotifications"
+              :class="css({ flexShrink: 0 })"
+              @update:modelValue="
+                (value) =>
+                  settingsStore.$patch({ enableErrorNotifications: value })
+              "
+            />
+          </NvGroup>
+          <NvDivider direction="horizontal" />
+          <NvGroup :spacing="5" align="start" justify="apart" no-wrap>
+            <NvStack>
+              <NvText type="label">Allow Messenger window over taskbar</NvText>
+              <NvText
+                >Allow dragging the Messenger window over the taskbar instead of
+                keeping it inside the work area
+              </NvText>
+            </NvStack>
+            <NvSwitch
+              :modelValue="settingsStore.allowWindowOverTaskbar"
+              :class="css({ flexShrink: 0 })"
+              @update:modelValue="
+                (value) =>
+                  settingsStore.$patch({ allowWindowOverTaskbar: value })
+              "
+            />
           </NvGroup>
         </NvStack>
       </NvCard>
