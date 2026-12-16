@@ -14,7 +14,8 @@ function fixture({ displays = [{ id: 1, bounds: {} }], canBlock = true } = {}) {
   const keys = new Set(),
     timers = new Map(),
     blocks = [],
-    commands = []
+    commands = [],
+    toolWindowCalls = []
   let released = true,
     nextTimer = 0,
     now = 0
@@ -90,6 +91,9 @@ function fixture({ displays = [{ id: 1, bounds: {} }], canBlock = true } = {}) {
         }),
       },
       '@/features/display/utils': displayUtils,
+      '@/utils/electron-window': {
+        applyWin32ToolWindowStyle: (win) => toolWindowCalls.push(win),
+      },
     },
     {
       setTimeout: (fn, delay) => {
@@ -137,6 +141,7 @@ function fixture({ displays = [{ id: 1, bounds: {} }], canBlock = true } = {}) {
     blocks,
     makeWindow,
     commands,
+    toolWindowCalls,
     release() {
       released = true
       ;[...keys].forEach((fn) => fn({ state: 'UP' }, {}))
@@ -438,4 +443,15 @@ test('recreating the overlay restores saved monitor bounds after display IDs cha
   await new Promise(setImmediate)
   assert.deepEqual(replacement.bounds, secondary.bounds)
   replacement.destroy()
+})
+
+test('WS_EX_TOOLWINDOW is applied on overlay start and show', async () => {
+  const f = fixture(),
+    w = f.makeWindow()
+  f.controller.start(w)
+  assert.equal(f.toolWindowCalls.includes(w), true)
+  const countAfterStart = f.toolWindowCalls.length
+  await f.controller.show()
+  assert.equal(f.toolWindowCalls.length > countAfterStart, true)
+  w.destroy()
 })

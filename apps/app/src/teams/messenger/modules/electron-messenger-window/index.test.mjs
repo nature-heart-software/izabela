@@ -44,6 +44,8 @@ function fixture({
   const timers = []
   let patches = 0
   let foregroundLookups = 0
+  const toolWindowCalls = []
+  const styleEvents = []
   const store = {
     focusContext: 'mouse',
     $patch(next) {
@@ -75,6 +77,7 @@ function fixture({
     show() {
       const wasVisible = visible
       visible = true
+      styleEvents.push('show')
       if (!wasVisible && driftBoundsOnShow) {
         bounds = { ...driftBoundsOnShow }
       }
@@ -86,14 +89,20 @@ function fixture({
     },
     focus() {
       focused = true
+      styleEvents.push('focus')
       window.emit('focus')
     },
     blur() {
       focused = false
+      styleEvents.push('blur')
       window.emit('blur')
     },
-    setFocusable() {},
-    setIgnoreMouseEvents() {},
+    setFocusable(value) {
+      styleEvents.push(`setFocusable:${value}`)
+    },
+    setIgnoreMouseEvents(value) {
+      styleEvents.push(`setIgnoreMouseEvents:${value}`)
+    },
     webContents: {
       executeJavaScript() {
         paintRequests++
@@ -150,7 +159,13 @@ function fixture({
           return { promise, resolve }
         },
       },
-      '@/utils/electron-window': { getNativeWindowHandleInt: () => 1 },
+      '@/utils/electron-window': {
+        getNativeWindowHandleInt: () => 1,
+        applyWin32ToolWindowStyle: (win) => {
+          toolWindowCalls.push(win)
+          styleEvents.push('applyToolWindow')
+        },
+      },
       '@/electron/game-overlay.ts': { isProcessHooked: () => false },
       forcefocus: {
         focusWindow: () => {
@@ -189,6 +204,8 @@ function fixture({
     restarts: () => restarts,
     patches: () => patches,
     foregroundLookups: () => foregroundLookups,
+    toolWindowCalls: () => [...toolWindowCalls],
+    styleEvents: () => [...styleEvents],
     start: async () => {
       controller.start(window)
       await Promise.resolve()
@@ -445,4 +462,22 @@ test('repeated mouse movement inside a focused messenger avoids redundant store 
   assert.equal(f.focused(), true)
   assert.equal(f.patches(), patchesAfterFocus)
   assert.equal(f.foregroundLookups(), lookupsAfterFocus)
+})
+
+test('WS_EX_TOOLWINDOW is applied before showing and re-asserted across focus and blur transitions', async () => {
+  const f = fixture()
+  await f.start()
+  assert.equal(f.toolWindowCalls().length >= 1, true)
+
+  f.controller.focus('keyboard')
+  const eventsAfterFocus = f.styleEvents()
+  const ignoreFalseIdx = eventsAfterFocus.indexOf('setIgnoreMouseEvents:false')
+  const showIdx = eventsAfterFocus.indexOf('show')
+  const focusIdx = eventsAfterFocus.indexOf('focus')
+  assert.ok(ignoreFalseIdx !== -1 && showIdx > ignoreFalseIdx)
+  assert.equal(eventsAfterFocus[ignoreFalseIdx + 1], 'applyToolWindow')
+  assert.equal(eventsAfterFocus[focusIdx + 1], 'applyToolWindow')
+
+  await f.controller.blur()
+  assert.equal(f.styleEvents().at(-1), 'applyToolWindow')
 })
