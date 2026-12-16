@@ -3,6 +3,7 @@ import path from 'path'
 import { createProtocol } from '@/electron/utils'
 import { ipcMain } from 'electron-postman'
 import electronMessengerWindow from '@/teams/messenger/modules/electron-messenger-window'
+import { applyWin32ToolWindowStyle } from '@/utils/electron-window'
 
 let window: BrowserWindow
 const createWindow = async (name: string): Promise<BrowserWindow> => {
@@ -33,6 +34,7 @@ const createWindow = async (name: string): Promise<BrowserWindow> => {
     window.setVisibleOnAllWorkspaces(true)
     window.setFullScreenable(false)
     window.setMenu(null)
+    applyWin32ToolWindowStyle(window)
   }
 
   window.once('ready-to-show', () => {

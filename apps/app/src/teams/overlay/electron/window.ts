@@ -3,6 +3,7 @@ import path from 'path'
 import { createProtocol } from '@/electron/utils'
 import { ipcMain } from 'electron-postman'
 import electronOverlayWindow from '@/teams/overlay/modules/electron-overlay-window'
+import { applyWin32ToolWindowStyle } from '@/utils/electron-window'
 
 const createWindow = async (name: string): Promise<BrowserWindow> => {
   const window = new BrowserWindow({
@@ -33,6 +34,7 @@ const createWindow = async (name: string): Promise<BrowserWindow> => {
     window.setVisibleOnAllWorkspaces(true)
     window.setFullScreenable(false)
     window.setIgnoreMouseEvents(true)
+    applyWin32ToolWindowStyle(window)
   }
 
   if (import.meta.env.DEV && import.meta.env.VITE_OPEN_DEVTOOLS === 'true') {

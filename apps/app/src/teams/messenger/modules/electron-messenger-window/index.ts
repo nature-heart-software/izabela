@@ -8,7 +8,10 @@ import { useMessengerWindowStore } from '@/teams/messenger/store'
 import { useSettingsStore } from '@/features/settings/store'
 import { useHitboxesStore } from '@/modules/vue-hitboxes/hitboxes.store'
 import { Deferred } from '@packages/toolbox'
-import { getNativeWindowHandleInt } from '@/utils/electron-window'
+import {
+  applyWin32ToolWindowStyle,
+  getNativeWindowHandleInt,
+} from '@/utils/electron-window'
 import gameOverlay from '@/electron/game-overlay.ts'
 // @ts-ignore
 import { focusWindow } from 'forcefocus'
@@ -140,11 +143,13 @@ export const ElectronMessengerWindow = () => {
           }
           window.setFocusable(true) // Fixes alwaysOnTop going in the background sometimes for some reasons
           window.setIgnoreMouseEvents(false)
+          applyWin32ToolWindowStyle(window)
           window.show() // Fixes focus properly with Hardware Acceleration for some reasons
           if (!wasVisible && hasDisplaySetting && settingsStore) {
             setDisplay(settingsStore.display, settingsStore.displayBounds)
           }
           window.focus() // needed for immediate focus in case the window is already shown
+          applyWin32ToolWindowStyle(window)
         }
       } else {
         reject()
@@ -162,6 +167,7 @@ export const ElectronMessengerWindow = () => {
           window.blur() // Fixes issues with Chrome and input elements
           window.setIgnoreMouseEvents(true)
           window.setFocusable(false) // Fixes alwaysOnTop going in the background sometimes for some reasons
+          applyWin32ToolWindowStyle(window)
           if (foregroundWindow) {
             if (foregroundWindow !== windowNativeHandle && returnFocus) {
               user32Api.SetForegroundWindow(foregroundWindow)
@@ -321,6 +327,7 @@ export const ElectronMessengerWindow = () => {
         window.setResizable(true)
         window.setBounds(display.bounds)
         window.setResizable(false)
+        applyWin32ToolWindowStyle(window)
       }
     }
   }
@@ -363,6 +370,7 @@ export const ElectronMessengerWindow = () => {
 
     if (window) {
       window.on('show', () => {
+        applyWin32ToolWindowStyle(window)
         if (!messengerWindowStore) return
         messengerWindowStore.$patch({ isShown: true })
         initMouseInstance()
@@ -400,6 +408,7 @@ export const ElectronMessengerWindow = () => {
     messengerWindowStore = useMessengerWindowStore()
     hitboxesStore = useHitboxesStore()
     registeredWindow = window
+    applyWin32ToolWindowStyle(window)
     settingsStore.$whenReady().then(() => {
       setDisplay(localSettingsStore.display, localSettingsStore.displayBounds)
     })

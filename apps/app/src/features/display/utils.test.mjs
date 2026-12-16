@@ -65,6 +65,9 @@ function loadWindow(filename, name, settings) {
         }).boundsMatch
       },
     },
+    '@/utils/electron-window': {
+      applyWin32ToolWindowStyle() {},
+    },
   }
   const module = loadTypescript(
     filename,
