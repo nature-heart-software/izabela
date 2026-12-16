@@ -12,6 +12,7 @@ test('createMessengerWindow opens borderless on full primary display bounds so t
   }
   let createdOptions
   const appliedBounds = []
+  const toolWindowCalls = []
   let startedWith
 
   class FakeBrowserWindow extends EventEmitter {
@@ -49,6 +50,11 @@ test('createMessengerWindow opens borderless on full primary display bounds so t
           startedWith = win
         },
       },
+      '@/utils/electron-window': {
+        applyWin32ToolWindowStyle(win) {
+          toolWindowCalls.push(win)
+        },
+      },
     },
     { __importMetaEnv: {}, __dirname: '.' },
   ).default
@@ -62,6 +68,7 @@ test('createMessengerWindow opens borderless on full primary display bounds so t
   assert.equal(createdOptions.frame, false)
   assert.equal(createdOptions.transparent, true)
   assert.deepEqual(appliedBounds, [primaryDisplay.bounds])
+  assert.deepEqual(toolWindowCalls, [win])
   win.emit('ready-to-show')
   assert.equal(startedWith, win)
 })

@@ -19,6 +19,7 @@ import { useOverlayWindowStore } from '@/teams/overlay/store'
 import { Buffer } from 'node:buffer'
 import koffi from 'koffi'
 import { findDisplay } from '@/features/display/utils'
+import { applyWin32ToolWindowStyle } from '@/utils/electron-window'
 
 const INPUT_CONTEXT_CHECK_MS = 100
 const INPUT_INACTIVITY_MS = 12_000
@@ -183,7 +184,9 @@ export const ElectronOverlayWindow = () => {
     if (foreground !== getInputForeground()) return false
     inputForeground = foreground
     gkl.addListener(toggleOverlayWindowListener)
+    applyWin32ToolWindowStyle(window)
     window.showInactive()
+    applyWin32ToolWindowStyle(window)
     blockInputTimer = setTimeout(() => {
       if (generation !== showGeneration || window !== getWindow()) return
       if (!checkInputContext(window)) return
@@ -356,6 +359,7 @@ export const ElectronOverlayWindow = () => {
 
     if (window) {
       window.on('show', () => {
+        applyWin32ToolWindowStyle(window)
         if (!overlayWindowStore) return
         overlayWindowStore.$patch({ isShown: true })
       })
@@ -382,6 +386,7 @@ export const ElectronOverlayWindow = () => {
     settingsStore = localSettingsStore
     overlayWindowStore = useOverlayWindowStore()
     registeredWindow = window
+    applyWin32ToolWindowStyle(window)
     settingsStore.$whenReady().then(() => {
       setDisplay(localSettingsStore.display, localSettingsStore.displayBounds)
     })
