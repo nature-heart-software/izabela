@@ -67,6 +67,7 @@ function mountBackdrop(t, { isGameOverlay = false } = {}) {
   const timers = new Map()
   let now = 1000
   let prepareShowHandler = null
+  let cancelShowHandler = null
   const frameReadyIds = []
 
   window.requestAnimationFrame = (callback) => {
@@ -112,6 +113,12 @@ function mountBackdrop(t, { isGameOverlay = false } = {}) {
           prepareShowHandler = callback
           return () => {
             if (prepareShowHandler === callback) prepareShowHandler = null
+          }
+        },
+        onIPCMessengerCancelShow(callback) {
+          cancelShowHandler = callback
+          return () => {
+            if (cancelShowHandler === callback) cancelShowHandler = null
           }
         },
         emitIPCMessengerFrameReady(showId) {
@@ -181,6 +188,8 @@ function mountBackdrop(t, { isGameOverlay = false } = {}) {
     emitWindowFocus,
     emitWindowBlur,
     emitPrepareShow: (showId) => prepareShowHandler?.(showId),
+    emitCancelShow: (showId) => cancelShowHandler?.(showId),
+    unmount: () => app.unmount(),
     frameReadyIds: () => [...frameReadyIds],
     pendingRafCount: () => rafCallbacks.size,
     pendingTimerCount: () => timers.size,
@@ -388,4 +397,71 @@ test('prepare-show holds opacity at 0 for two cloaked frames, emits frame-ready,
   f.stepFrame(150)
   assert.equal(f.opacity(), 1)
   assert.equal(f.pendingRafCount(), 0)
+})
+
+test('prepare-show does not count hidden rAFs and survives a trailing isShown:false from prior close', async (t) => {
+  const f = mountBackdrop(t)
+
+  // Window is currently hidden when prepare-show arrives (before window.show()).
+  f.emitPrepareShow(11)
+  assert.equal(f.pendingRafCount(), 0)
+  f.stepFrame(16)
+  f.stepFrame(16)
+  assert.deepEqual(f.frameReadyIds(), [])
+
+  // Trailing isShown:false from a rapid prior close must not cancel the pending reveal.
+  f.messengerWindowStore.isShown = true
+  f.messengerWindowStore.isShown = false
+  assert.deepEqual(f.frameReadyIds(), [])
+
+  // Once document becomes visible, two visible frames run before frame-ready is emitted.
+  f.setHidden(false)
+  f.messengerWindowStore.isShown = true
+  f.emitWindowFocus()
+  f.messengerWindowStore.isFocused = true
+  f.messengerWindowStore.isInputFocused = true
+  assert.equal(f.pendingRafCount(), 1)
+  f.stepFrame(16)
+  assert.deepEqual(f.frameReadyIds(), [])
+  f.stepFrame(16)
+  assert.deepEqual(f.frameReadyIds(), [11])
+})
+
+test('prepare-show resets stale showBackground hitbox on mouse reopen and cancel-show aborts in-flight reveal', async (t) => {
+  const f = mountBackdrop(t)
+
+  // Open with input focused so showBackground + hitbox are mounted.
+  f.setHidden(false)
+  f.messengerWindowStore.isShown = true
+  f.emitWindowFocus()
+  f.messengerWindowStore.isFocused = true
+  f.messengerWindowStore.isInputFocused = true
+  await vue.nextTick()
+  assert.equal(f.hasHitbox(), true)
+
+  // Rapid mouse reopen (isInputFocused becomes false) via prepare-show must clear showBackground.
+  f.messengerWindowStore.isInputFocused = false
+  f.emitPrepareShow(12)
+  await vue.nextTick()
+  assert.equal(f.hasHitbox(), false)
+  assert.equal(f.opacity(), 0)
+
+  // Explicit cancel-show from hide() cancels pending reveal before frame-ready fires.
+  f.emitCancelShow(12)
+  assert.equal(f.pendingRafCount(), 0)
+  f.stepFrame(16)
+  f.stepFrame(16)
+  assert.deepEqual(f.frameReadyIds(), [])
+})
+
+test('unmounting mid-reveal cancels pending reveal rAFs and IPC listeners', async (t) => {
+  const f = mountBackdrop(t)
+  f.setHidden(false)
+  f.emitPrepareShow(13)
+  assert.equal(f.pendingRafCount(), 1)
+  f.unmount()
+  assert.equal(f.pendingRafCount(), 0)
+  f.stepFrame(16)
+  f.stepFrame(16)
+  assert.deepEqual(f.frameReadyIds(), [])
 })

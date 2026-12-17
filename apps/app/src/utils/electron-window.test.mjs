@@ -8,6 +8,8 @@ function loadElectronWindow({
   arch = 'x64',
   endianness = 'LE',
   initialExStyle = 0x000c0008, // WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_APPWINDOW
+  dwmResult = 0,
+  throwOnLoad = null,
 } = {}) {
   const loadedLibs = []
   const boundSignatures = []
@@ -25,6 +27,9 @@ function loadElectronWindow({
       koffi: {
         load: (libName) => {
           loadedLibs.push(libName)
+          if (throwOnLoad === libName) {
+            throw new Error(`Failed to load ${libName}`)
+          }
           return {
             func: (signature) => {
               boundSignatures.push(signature)
@@ -70,10 +75,14 @@ function loadElectronWindow({
                     fn: fnName,
                     hwnd,
                     attribute,
+                    isUint32Array:
+                      Object.prototype.toString.call(value) ===
+                      '[object Uint32Array]',
+                    byteLength: value?.byteLength,
                     value: value[0],
                     size,
                   })
-                  return 0
+                  return dwmResult
                 }
               }
               throw new Error(`Unexpected Win32 signature: ${signature}`)
@@ -242,6 +251,8 @@ test('setWin32WindowCloak calls DwmSetWindowAttribute(DWMWA_CLOAK) on Windows an
       fn: 'DwmSetWindowAttribute',
       hwnd: 0x4206c2n,
       attribute: f.api.DWMWA_CLOAK,
+      isUint32Array: true,
+      byteLength: 4,
       value: 1,
       size: 4,
     },
@@ -249,6 +260,8 @@ test('setWin32WindowCloak calls DwmSetWindowAttribute(DWMWA_CLOAK) on Windows an
       fn: 'DwmSetWindowAttribute',
       hwnd: 0x4206c2n,
       attribute: f.api.DWMWA_CLOAK,
+      isUint32Array: true,
+      byteLength: 4,
       value: 0,
       size: 4,
     },
@@ -257,4 +270,39 @@ test('setWin32WindowCloak calls DwmSetWindowAttribute(DWMWA_CLOAK) on Windows an
   const mac = loadElectronWindow({ platform: 'darwin' })
   assert.equal(mac.api.setWin32WindowCloak(win, true), false)
   assert.deepEqual(mac.loadedLibs, [])
+
+  // Handles null, destroyed, zero HWND, non-zero HRESULT, and dwmapi load failure safely.
+  assert.equal(f.api.setWin32WindowCloak(null, true), false)
+  assert.equal(
+    f.api.setWin32WindowCloak(
+      {
+        isDestroyed: () => true,
+        getNativeWindowHandle: () => makeHwndBuffer(1, 8),
+      },
+      true,
+    ),
+    false,
+  )
+  assert.equal(
+    f.api.setWin32WindowCloak(
+      {
+        isDestroyed: () => false,
+        getNativeWindowHandle: () => makeHwndBuffer(0, 8),
+      },
+      true,
+    ),
+    false,
+  )
+
+  const failingHr = loadElectronWindow({
+    platform: 'win32',
+    dwmResult: -2147024809,
+  })
+  assert.equal(failingHr.api.setWin32WindowCloak(win, true), false)
+
+  const failingLoad = loadElectronWindow({
+    platform: 'win32',
+    throwOnLoad: 'dwmapi.dll',
+  })
+  assert.equal(failingLoad.api.setWin32WindowCloak(win, true), false)
 })

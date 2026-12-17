@@ -43,6 +43,7 @@ import { isGameOverlay } from '@/consts.ts'
 import {
   emitIPCGameOverlayStopIntercept,
   emitIPCMessengerFrameReady,
+  onIPCMessengerCancelShow,
   onIPCMessengerPrepareShow,
 } from '@/electron/events/renderer'
 
@@ -67,9 +68,11 @@ let currentOpacity = 0
 let targetOpacity: 0 | 1 = 0
 let rafId: number | null = null
 let revealRafId: number | null = null
-let awaitingReveal = false
+let pendingRevealShowId: number | null = null
+let revealObservedVisible = false
 let hideTimer: ReturnType<typeof setTimeout> | null = null
 let removePrepareShowListener: (() => void) | null = null
+let removeCancelShowListener: (() => void) | null = null
 let isWindowFocused =
   messengerWindowStore.isFocused ||
   (typeof document !== 'undefined' && typeof document.hasFocus === 'function'
@@ -95,7 +98,8 @@ const cancelReveal = () => {
     window.cancelAnimationFrame(revealRafId)
     revealRafId = null
   }
-  awaitingReveal = false
+  pendingRevealShowId = null
+  revealObservedVisible = false
 }
 
 const clearHideTimer = () => {
@@ -164,41 +168,67 @@ const showBackdrop = () => {
   if (isGameOverlay) return
   clearHideTimer()
   if (!isWindowActive()) {
-    if (!awaitingReveal) {
+    if (pendingRevealShowId === null) {
       resetBackdropImmediate()
     }
     return
   }
   showBackground.value = true
-  if (awaitingReveal) {
+  if (pendingRevealShowId !== null) {
     applyOpacity(0)
     return
   }
   animateOpacity(1)
 }
 
-const prepareShowReveal = (showId: number) => {
-  if (isGameOverlay) return
-  clearHideTimer()
-  cancelAnimation()
-  cancelReveal()
-  awaitingReveal = true
-  targetOpacity = 0
-  applyOpacity(0)
-  // Wait two live animation frames while the window is DWM-cloaked so the
-  // opacity:0 frame is painted and committed to DirectComposition before
+const scheduleRevealFrames = () => {
+  if (pendingRevealShowId === null || revealRafId !== null || document.hidden) {
+    return
+  }
+  const showId = pendingRevealShowId
+  revealObservedVisible = true
+  // Wait two live visible animation frames while the window is DWM-cloaked so
+  // the opacity:0 frame is painted and committed to DirectComposition before
   // revealing the window and starting the fade-in.
   revealRafId = window.requestAnimationFrame(() => {
+    if (pendingRevealShowId !== showId) return
+    if (document.hidden) {
+      revealRafId = null
+      return
+    }
     applyOpacity(0)
     revealRafId = window.requestAnimationFrame(() => {
+      if (pendingRevealShowId !== showId) return
+      if (document.hidden) {
+        revealRafId = null
+        return
+      }
       revealRafId = null
-      awaitingReveal = false
+      pendingRevealShowId = null
+      revealObservedVisible = false
       emitIPCMessengerFrameReady(showId)
       if (messengerWindowStore.isInputFocused && isWindowActive()) {
         showBackdrop()
       }
     })
   })
+}
+
+const prepareShowReveal = (showId: number) => {
+  if (isGameOverlay) return
+  cancelReveal()
+  resetBackdropImmediate()
+  pendingRevealShowId = showId
+  revealObservedVisible = false
+  scheduleRevealFrames()
+}
+
+const cancelShowReveal = (showId: number) => {
+  if (isGameOverlay) return
+  if (pendingRevealShowId === showId) {
+    cancelReveal()
+    resetBackdropImmediate()
+  }
 }
 
 const scheduleHideBackdrop = () => {
@@ -239,10 +269,15 @@ watch(
   (isShown) => {
     if (isGameOverlay) return
     if (!isShown) {
-      cancelReveal()
+      if (revealObservedVisible) {
+        cancelReveal()
+      }
       resetBackdropImmediate()
-    } else if (messengerWindowStore.isInputFocused && isWindowActive()) {
-      showBackdrop()
+    } else {
+      scheduleRevealFrames()
+      if (messengerWindowStore.isInputFocused && isWindowActive()) {
+        showBackdrop()
+      }
     }
   },
   { flush: 'sync' },
@@ -285,10 +320,18 @@ const onWindowFocus = () => {
 const onVisibilityChange = () => {
   if (isGameOverlay) return
   if (document.hidden) {
-    cancelReveal()
+    if (revealObservedVisible) {
+      cancelReveal()
+    } else if (revealRafId !== null) {
+      window.cancelAnimationFrame(revealRafId)
+      revealRafId = null
+    }
     resetBackdropImmediate()
-  } else if (messengerWindowStore.isInputFocused && isWindowActive()) {
-    showBackdrop()
+  } else {
+    scheduleRevealFrames()
+    if (messengerWindowStore.isInputFocused && isWindowActive()) {
+      showBackdrop()
+    }
   }
 }
 
@@ -298,6 +341,7 @@ onMounted(() => {
   document.addEventListener('visibilitychange', onVisibilityChange)
   if (!isGameOverlay) {
     removePrepareShowListener = onIPCMessengerPrepareShow(prepareShowReveal)
+    removeCancelShowListener = onIPCMessengerCancelShow(cancelShowReveal)
   }
   if (
     !isGameOverlay &&
@@ -316,6 +360,8 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onVisibilityChange)
   removePrepareShowListener?.()
   removePrepareShowListener = null
+  removeCancelShowListener?.()
+  removeCancelShowListener = null
   clearHideTimer()
   cancelAnimation()
   cancelReveal()

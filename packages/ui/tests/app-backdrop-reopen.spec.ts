@@ -59,6 +59,7 @@ function fixture(initiallyFocused = false, isGameOverlay = false) {
   const stopIntercept = vi.fn()
   const frameReadyIds: number[] = []
   let prepareShowHandler: ((showId: number) => void) | null = null
+  let cancelShowHandler: ((showId: number) => void) | null = null
   const state = Vue.reactive({
     isInputFocused: initiallyFocused,
     isShown: false,
@@ -103,6 +104,12 @@ function fixture(initiallyFocused = false, isGameOverlay = false) {
         prepareShowHandler = callback
         return () => {
           if (prepareShowHandler === callback) prepareShowHandler = null
+        }
+      },
+      onIPCMessengerCancelShow: (callback: (showId: number) => void) => {
+        cancelShowHandler = callback
+        return () => {
+          if (cancelShowHandler === callback) cancelShowHandler = null
         }
       },
       emitIPCMessengerFrameReady: (showId: number) => {
@@ -177,6 +184,7 @@ function fixture(initiallyFocused = false, isGameOverlay = false) {
     assertFocusedBackdrop,
     stopIntercept,
     emitPrepareShow: (showId: number) => prepareShowHandler?.(showId),
+    emitCancelShow: (showId: number) => cancelShowHandler?.(showId),
     frameReadyIds: () => [...frameReadyIds],
   }
 }
