@@ -38,8 +38,7 @@ export const ElectronMessengerWindow = () => {
   let hitboxesStore: ReturnType<typeof useHitboxesStore> | undefined
   let settingsStore: ReturnType<typeof useSettingsStore> | undefined
   let messengerWindowStore:
-    | ReturnType<typeof useMessengerWindowStore>
-    | undefined
+    ReturnType<typeof useMessengerWindowStore> | undefined
   const ready = Deferred<BrowserWindow>()
   const isReady = () => ready.promise
   let foregroundWindow: string | number | null = null
@@ -181,7 +180,7 @@ export const ElectronMessengerWindow = () => {
           const wasVisible = window.isVisible()
           const hasDisplaySetting = Boolean(
             settingsStore &&
-              ('display' in settingsStore || 'displayBounds' in settingsStore),
+            ('display' in settingsStore || 'displayBounds' in settingsStore),
           )
           if (!wasVisible && hasDisplaySetting && settingsStore) {
             setDisplay(settingsStore.display, settingsStore.displayBounds)
