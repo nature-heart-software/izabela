@@ -67,3 +67,16 @@ export const onIPCApplyProfile = (callback: (id: string) => void) => {
     ipc.on(process, 'apply-profile', callback)
   })
 }
+
+export const onIPCMessengerPrepareShow = (
+  callback: (showId: number) => void,
+) => {
+  ipc.on(mainProcess, 'messenger-prepare-show', callback)
+  return () => {
+    ipc.removeAllListeners(mainProcess, 'messenger-prepare-show')
+  }
+}
+
+export const emitIPCMessengerFrameReady = (showId: number) => {
+  ipc.sendTo(mainProcess, 'messenger-frame-ready', showId)
+}

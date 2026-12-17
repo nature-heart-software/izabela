@@ -52,3 +52,13 @@ export const emitIPCGameOverlayResize = (size: {
 export const emitIPCApplyProfile = (id: string) => {
   ipcMain.sendTo('messenger', 'apply-profile', id)
 }
+
+export const emitIPCMessengerPrepareShow = (showId: number) => {
+  ipcMain.sendTo('messenger', 'messenger-prepare-show', showId)
+}
+
+export const onIPCMessengerFrameReady = (callback: (showId: number) => any) => {
+  ipcMain.on('messenger', 'messenger-frame-ready', (showId: number) =>
+    callback(showId),
+  )
+}

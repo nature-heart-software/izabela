@@ -11,7 +11,12 @@ import { Deferred } from '@packages/toolbox'
 import {
   applyWin32ToolWindowStyle,
   getNativeWindowHandleInt,
+  setWin32WindowCloak,
 } from '@/utils/electron-window'
+import {
+  emitIPCMessengerPrepareShow,
+  onIPCMessengerFrameReady,
+} from '@/electron/events/main'
 import gameOverlay from '@/electron/game-overlay.ts'
 // @ts-ignore
 import { focusWindow } from 'forcefocus'
@@ -33,7 +38,8 @@ export const ElectronMessengerWindow = () => {
   let hitboxesStore: ReturnType<typeof useHitboxesStore> | undefined
   let settingsStore: ReturnType<typeof useSettingsStore> | undefined
   let messengerWindowStore:
-    ReturnType<typeof useMessengerWindowStore> | undefined
+    | ReturnType<typeof useMessengerWindowStore>
+    | undefined
   const ready = Deferred<BrowserWindow>()
   const isReady = () => ready.promise
   let foregroundWindow: string | number | null = null
@@ -46,7 +52,46 @@ export const ElectronMessengerWindow = () => {
     GetAsyncKeyState: user32.func('short GetAsyncKeyState(int vKey)'),
   }
   const VK_MENU = 0x12
+  const UNCLOAK_FALLBACK_MS = 100
+  let showCycleId = 0
+  let isCloakedForShow = false
+  let uncloakFallbackTimer: ReturnType<typeof setTimeout> | null = null
   const isAltDown = () => (user32Api.GetAsyncKeyState(VK_MENU) & 0x8000) !== 0
+
+  const clearUncloakFallbackTimer = () => {
+    if (uncloakFallbackTimer !== null) {
+      clearTimeout(uncloakFallbackTimer)
+      uncloakFallbackTimer = null
+    }
+  }
+
+  const uncloakWindow = (
+    window: BrowserWindow | null | undefined,
+    cycleId?: number,
+  ) => {
+    if (cycleId !== undefined && cycleId !== showCycleId) return
+    clearUncloakFallbackTimer()
+    if (!isCloakedForShow) return
+    isCloakedForShow = false
+    setWin32WindowCloak(window, false)
+  }
+
+  const cloakWindowForFreshFrame = (window: BrowserWindow): number | null => {
+    clearUncloakFallbackTimer()
+    const cycleId = ++showCycleId
+    // Cloak the window via DWM while Chromium paints a fresh opacity:0 frame
+    // onto its DirectComposition surface, preventing stale-frame flashes on show
+    // without touching WS_EX_TOOLWINDOW or blocking hide() on renderer paint.
+    if (!setWin32WindowCloak(window, true)) {
+      isCloakedForShow = false
+      return null
+    }
+    isCloakedForShow = true
+    uncloakFallbackTimer = setTimeout(() => {
+      uncloakWindow(window, cycleId)
+    }, UNCLOAK_FALLBACK_MS)
+    return cycleId
+  }
 
   const getWindow = () =>
     registeredWindow ||
@@ -136,7 +181,7 @@ export const ElectronMessengerWindow = () => {
           const wasVisible = window.isVisible()
           const hasDisplaySetting = Boolean(
             settingsStore &&
-            ('display' in settingsStore || 'displayBounds' in settingsStore),
+              ('display' in settingsStore || 'displayBounds' in settingsStore),
           )
           if (!wasVisible && hasDisplaySetting && settingsStore) {
             setDisplay(settingsStore.display, settingsStore.displayBounds)
@@ -144,9 +189,18 @@ export const ElectronMessengerWindow = () => {
           window.setFocusable(true) // Fixes alwaysOnTop going in the background sometimes for some reasons
           window.setIgnoreMouseEvents(false)
           applyWin32ToolWindowStyle(window)
+          const showCycle = !wasVisible
+            ? cloakWindowForFreshFrame(window)
+            : null
+          if (showCycle !== null) {
+            emitIPCMessengerPrepareShow(showCycle)
+          }
           window.show() // Fixes focus properly with Hardware Acceleration for some reasons
           if (!wasVisible && hasDisplaySetting && settingsStore) {
             setDisplay(settingsStore.display, settingsStore.displayBounds)
+          }
+          if (!wasVisible) {
+            window.webContents?.invalidate?.()
           }
           window.focus() // needed for immediate focus in case the window is already shown
           applyWin32ToolWindowStyle(window)
@@ -193,7 +247,13 @@ export const ElectronMessengerWindow = () => {
       if (window) {
         blur(returnFocus)
           .then(() => {
+            showCycleId++
+            clearUncloakFallbackTimer()
             window.hide()
+            if (isCloakedForShow) {
+              isCloakedForShow = false
+              setWin32WindowCloak(window, false)
+            }
             resolve(true)
           })
           .catch(reject)
@@ -247,6 +307,7 @@ export const ElectronMessengerWindow = () => {
       })
   }
   const onMouseMove = (initialMouseX = 0, initialMouseY = 0) => {
+    if (isCloakedForShow) return
     const window = getWindow()
     if (window) {
       if (!window.isDestroyed() && window.isVisible()) {
@@ -266,6 +327,7 @@ export const ElectronMessengerWindow = () => {
     }
   }
   const onMouseClick = (initialMouseX = 0, initialMouseY = 0) => {
+    if (isCloakedForShow) return
     const window = getWindow()
     if (window) {
       if (!window.isDestroyed() && window.isVisible()) {
@@ -369,6 +431,9 @@ export const ElectronMessengerWindow = () => {
     }
 
     if (window) {
+      onIPCMessengerFrameReady((cycleId) => {
+        uncloakWindow(getWindow(), cycleId)
+      })
       window.on('show', () => {
         applyWin32ToolWindowStyle(window)
         if (!messengerWindowStore) return

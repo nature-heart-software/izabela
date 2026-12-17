@@ -64,6 +64,18 @@ function loadElectronWindow({
                   return 1
                 }
               }
+              if (fnName === 'DwmSetWindowAttribute') {
+                return (hwnd, attribute, value, size) => {
+                  calls.push({
+                    fn: fnName,
+                    hwnd,
+                    attribute,
+                    value: value[0],
+                    size,
+                  })
+                  return 0
+                }
+              }
               throw new Error(`Unexpected Win32 signature: ${signature}`)
             },
           }
@@ -213,4 +225,36 @@ test('applyWin32ToolWindowStyle is a safe no-op off Windows or for destroyed/zer
     false,
   )
   assert.equal(win32.calls.length, 0)
+})
+
+test('setWin32WindowCloak calls DwmSetWindowAttribute(DWMWA_CLOAK) on Windows and is a no-op elsewhere', () => {
+  const f = loadElectronWindow({ platform: 'win32', arch: 'x64' })
+  const win = {
+    isDestroyed: () => false,
+    getNativeWindowHandle: () => makeHwndBuffer(0x4206c2, 8),
+  }
+
+  assert.equal(f.api.setWin32WindowCloak(win, true), true)
+  assert.equal(f.api.setWin32WindowCloak(win, false), true)
+  assert.deepEqual(f.loadedLibs, ['dwmapi.dll'])
+  assert.deepEqual(f.calls, [
+    {
+      fn: 'DwmSetWindowAttribute',
+      hwnd: 0x4206c2n,
+      attribute: f.api.DWMWA_CLOAK,
+      value: 1,
+      size: 4,
+    },
+    {
+      fn: 'DwmSetWindowAttribute',
+      hwnd: 0x4206c2n,
+      attribute: f.api.DWMWA_CLOAK,
+      value: 0,
+      size: 4,
+    },
+  ])
+
+  const mac = loadElectronWindow({ platform: 'darwin' })
+  assert.equal(mac.api.setWin32WindowCloak(win, true), false)
+  assert.deepEqual(mac.loadedLibs, [])
 })

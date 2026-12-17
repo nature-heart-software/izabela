@@ -28,6 +28,7 @@ function fixture({
   screenToDipPoint = (point) => point,
   clampUnresizable = false,
   driftBoundsOnShow = null,
+  enableCloak = false,
 } = {}) {
   const window = new EventEmitter()
   let bounds = { ...displays[0].bounds }
@@ -38,10 +39,15 @@ function fixture({
   let destroyed = false
   let nativeFocuses = 0
   let paintRequests = 0
+  let invalidations = 0
   let restarts = 0
   let altDown = false
   let mouse
   const timers = []
+  const cloakCalls = []
+  const prepareShowCalls = []
+  const lifecycleEvents = []
+  let frameReadyHandler = null
   let patches = 0
   let foregroundLookups = 0
   const toolWindowCalls = []
@@ -78,6 +84,7 @@ function fixture({
       const wasVisible = visible
       visible = true
       styleEvents.push('show')
+      lifecycleEvents.push('show')
       if (!wasVisible && driftBoundsOnShow) {
         bounds = { ...driftBoundsOnShow }
       }
@@ -85,6 +92,7 @@ function fixture({
     },
     hide() {
       visible = false
+      lifecycleEvents.push('hide')
       window.emit('hide')
     },
     focus() {
@@ -107,6 +115,10 @@ function fixture({
       executeJavaScript() {
         paintRequests++
         throw new Error('Window hiding must not depend on renderer paint')
+      },
+      invalidate() {
+        invalidations++
+        lifecycleEvents.push('invalidate')
       },
       setWindowOpenHandler() {},
     },
@@ -164,6 +176,21 @@ function fixture({
         applyWin32ToolWindowStyle: (win) => {
           toolWindowCalls.push(win)
           styleEvents.push('applyToolWindow')
+        },
+        setWin32WindowCloak: (_win, cloaked) => {
+          if (!enableCloak) return false
+          cloakCalls.push(cloaked)
+          lifecycleEvents.push(`cloak:${cloaked}`)
+          return true
+        },
+      },
+      '@/electron/events/main': {
+        emitIPCMessengerPrepareShow: (showId) => {
+          prepareShowCalls.push(showId)
+          lifecycleEvents.push(`prepare-show:${showId}`)
+        },
+        onIPCMessengerFrameReady: (handler) => {
+          frameReadyHandler = handler
         },
       },
       '@/electron/game-overlay.ts': { isProcessHooked: () => false },
@@ -229,6 +256,11 @@ function fixture({
     moveWindow: (display) => window.setBounds(display.bounds),
     visible: () => visible,
     paintRequests: () => paintRequests,
+    invalidations: () => invalidations,
+    cloakCalls: () => [...cloakCalls],
+    prepareShowCalls: () => [...prepareShowCalls],
+    emitFrameReady: (showId) => frameReadyHandler?.(showId),
+    lifecycleEvents: () => [...lifecycleEvents],
     flush: () => timers.splice(0).forEach((fn) => fn()),
     nativeFocuses: () => nativeFocuses,
     setAltDown: (value) => {
@@ -480,4 +512,56 @@ test('WS_EX_TOOLWINDOW is applied before showing and re-asserted across focus an
 
   await f.controller.blur()
   assert.equal(f.styleEvents().at(-1), 'applyToolWindow')
+})
+
+test('showing a hidden window cloaks via DWM until renderer confirms fresh frame, ignores mouse blur while cloaked, and uncloaks cleanly on fallback or hide', async () => {
+  const f = fixture({ enableCloak: true })
+  await f.start()
+  f.controller.focus('keyboard')
+  assert.deepEqual(f.lifecycleEvents(), [
+    'cloak:true',
+    'prepare-show:1',
+    'show',
+    'invalidate',
+  ])
+  assert.deepEqual(f.cloakCalls(), [true])
+  assert.deepEqual(f.prepareShowCalls(), [1])
+  assert.equal(f.invalidations(), 1)
+
+  // Moving the mouse outside while still cloaked must not blur the opening window.
+  f.move(200, 200)
+  assert.equal(f.focused(), true)
+
+  // Renderer confirms the clean opacity:0 frame -> uncloaks immediately.
+  f.emitFrameReady(1)
+  assert.deepEqual(f.cloakCalls(), [true, false])
+
+  // Fallback timer is now a no-op because the window already uncloaked.
+  f.flush()
+  assert.deepEqual(f.cloakCalls(), [true, false])
+
+  // Refocusing an already visible window does not re-cloak or invalidate.
+  await f.controller.blur()
+  f.controller.focus('mouse')
+  assert.deepEqual(f.cloakCalls(), [true, false])
+  assert.equal(f.invalidations(), 1)
+
+  // Hiding immediately while cloaked uncloaks after hide without blocking on renderer paint.
+  await f.controller.hide()
+  assert.equal(f.paintRequests(), 0)
+  f.controller.focus('keyboard')
+  assert.deepEqual(f.cloakCalls(), [true, false, true])
+  await f.controller.hide()
+  assert.deepEqual(f.cloakCalls(), [true, false, true, false])
+
+  // Stale frame-ready ack from the cancelled show cycle is ignored.
+  f.emitFrameReady(2)
+  f.flush()
+  assert.deepEqual(f.cloakCalls(), [true, false, true, false])
+
+  // If frame-ready never arrives, the bounded fallback still uncloaks the visible window.
+  f.controller.focus('keyboard')
+  assert.deepEqual(f.cloakCalls(), [true, false, true, false, true])
+  f.flush()
+  assert.deepEqual(f.cloakCalls(), [true, false, true, false, true, false])
 })
