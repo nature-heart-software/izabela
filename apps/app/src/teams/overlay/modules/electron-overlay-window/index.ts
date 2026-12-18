@@ -18,8 +18,11 @@ import electronMessengerWindow from '@/teams/messenger/modules/electron-messenge
 import { useOverlayWindowStore } from '@/teams/overlay/store'
 import { Buffer } from 'node:buffer'
 import koffi from 'koffi'
-import { findDisplay } from '@/features/display/utils'
-import { applyWin32ToolWindowStyle } from '@/utils/electron-window'
+import { boundsMatch, findDisplay } from '@/features/display/utils'
+import {
+  applyWin32ToolWindowStyle,
+  raiseWin32TopmostWindow,
+} from '@/utils/electron-window'
 
 const INPUT_CONTEXT_CHECK_MS = 100
 const INPUT_INACTIVITY_MS = 12_000
@@ -184,9 +187,19 @@ export const ElectronOverlayWindow = () => {
     if (foreground !== getInputForeground()) return false
     inputForeground = foreground
     gkl.addListener(toggleOverlayWindowListener)
+    const hasDisplaySetting = Boolean(
+      settingsStore &&
+      ('display' in settingsStore || 'displayBounds' in settingsStore),
+    )
+    if (hasDisplaySetting && settingsStore) {
+      setDisplay(settingsStore.display, settingsStore.displayBounds)
+    }
     applyWin32ToolWindowStyle(window)
     window.showInactive()
-    applyWin32ToolWindowStyle(window)
+    if (hasDisplaySetting && settingsStore) {
+      setDisplay(settingsStore.display, settingsStore.displayBounds)
+    }
+    raiseWin32TopmostWindow(window)
     blockInputTimer = setTimeout(() => {
       if (generation !== showGeneration || window !== getWindow()) return
       if (!checkInputContext(window)) return
@@ -238,7 +251,22 @@ export const ElectronOverlayWindow = () => {
       const allDisplays = screen.getAllDisplays()
       const primaryDisplay = screen.getPrimaryDisplay()
       const display = findDisplay(allDisplays, id, boundsHint) || primaryDisplay
+      const currentBounds =
+        typeof window.getBounds === 'function' ? window.getBounds() : null
+      if (currentBounds && boundsMatch(currentBounds, display.bounds)) return
       window.setBounds(display.bounds)
+      const appliedBounds =
+        typeof window.getBounds === 'function' ? window.getBounds() : null
+      if (
+        appliedBounds &&
+        !boundsMatch(appliedBounds, display.bounds) &&
+        typeof window.setResizable === 'function'
+      ) {
+        window.setResizable(true)
+        window.setBounds(display.bounds)
+        window.setResizable(false)
+      }
+      applyWin32ToolWindowStyle(window)
     }
   }
 

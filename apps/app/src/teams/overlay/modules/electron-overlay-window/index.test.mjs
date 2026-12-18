@@ -10,12 +10,19 @@ const displayUtils = loadTypescript(
   ),
 )
 
-function fixture({ displays = [{ id: 1, bounds: {} }], canBlock = true } = {}) {
+function fixture({
+  displays = [{ id: 1, bounds: {} }],
+  canBlock = true,
+  clampUnresizable = false,
+  driftBoundsOnShow = null,
+} = {}) {
   const keys = new Set(),
     timers = new Map(),
     blocks = [],
     commands = [],
-    toolWindowCalls = []
+    toolWindowCalls = [],
+    raiseTopmostCalls = [],
+    styleEvents = []
   let released = true,
     nextTimer = 0,
     now = 0
@@ -92,7 +99,15 @@ function fixture({ displays = [{ id: 1, bounds: {} }], canBlock = true } = {}) {
       },
       '@/features/display/utils': displayUtils,
       '@/utils/electron-window': {
-        applyWin32ToolWindowStyle: (win) => toolWindowCalls.push(win),
+        applyWin32ToolWindowStyle: (win) => {
+          toolWindowCalls.push(win)
+          styleEvents.push({ event: 'applyToolWindow', win })
+        },
+        raiseWin32TopmostWindow: (win) => {
+          raiseTopmostCalls.push(win)
+          styleEvents.push({ event: 'raiseTopmost', win })
+          return true
+        },
       },
     },
     {
@@ -103,10 +118,14 @@ function fixture({ displays = [{ id: 1, bounds: {} }], canBlock = true } = {}) {
       clearTimeout: (id) => timers.delete(id),
     },
   ).default
-  const makeWindow = () => {
+  const makeWindow = (initialBounds = null) => {
+    let resizable = false
+    const resizableCalls = []
     const w = Object.assign(new EventEmitter(), {
       destroyed: false,
       visible: false,
+      bounds: initialBounds ? { ...initialBounds } : undefined,
+      resizableCalls,
       webContents: { zoomLevel: 0 },
       isDestroyed() {
         return this.destroyed
@@ -120,9 +139,28 @@ function fixture({ displays = [{ id: 1, bounds: {} }], canBlock = true } = {}) {
       },
       showInactive() {
         this.visible = true
+        styleEvents.push({ event: 'showInactive', win: this })
+        if (driftBoundsOnShow) {
+          this.bounds = { ...driftBoundsOnShow }
+        }
         this.emit('show')
+        styleEvents.push({ event: 'showInactive:end', win: this })
+      },
+      setResizable(next) {
+        resizable = next
+        resizableCalls.push(next)
+        styleEvents.push({ event: `setResizable:${next}`, win: this })
       },
       setBounds(bounds) {
+        styleEvents.push({ event: 'setBounds', win: this })
+        if (clampUnresizable && !resizable && this.bounds) {
+          this.bounds = {
+            ...bounds,
+            width: this.bounds.width,
+            height: this.bounds.height,
+          }
+          return
+        }
         this.bounds = { ...bounds }
       },
       destroy() {
@@ -130,6 +168,9 @@ function fixture({ displays = [{ id: 1, bounds: {} }], canBlock = true } = {}) {
         this.emit('closed')
       },
     })
+    if (initialBounds) {
+      w.getBounds = () => ({ ...w.bounds })
+    }
     return w
   }
   return {
@@ -142,6 +183,8 @@ function fixture({ displays = [{ id: 1, bounds: {} }], canBlock = true } = {}) {
     makeWindow,
     commands,
     toolWindowCalls,
+    raiseTopmostCalls,
+    styleEvents,
     release() {
       released = true
       ;[...keys].forEach((fn) => fn({ state: 'UP' }, {}))
@@ -445,13 +488,126 @@ test('recreating the overlay restores saved monitor bounds after display IDs cha
   replacement.destroy()
 })
 
-test('WS_EX_TOOLWINDOW is applied on overlay start and show', async () => {
-  const f = fixture(),
-    w = f.makeWindow()
+test('WS_EX_TOOLWINDOW is applied on overlay start, show, setDisplay, and recreation without redundant show calls', async () => {
+  const primary = {
+    id: 1,
+    bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+  }
+  const secondary = {
+    id: 2,
+    bounds: { x: 1920, y: 0, width: 1280, height: 1024 },
+  }
+  const f = fixture({ displays: [primary, secondary] })
+  const w = f.makeWindow()
+
   f.controller.start(w)
-  assert.equal(f.toolWindowCalls.includes(w), true)
-  const countAfterStart = f.toolWindowCalls.length
-  await f.controller.show()
-  assert.equal(f.toolWindowCalls.length > countAfterStart, true)
+  assert.deepEqual(f.toolWindowCalls, [w])
+  assert.deepEqual(f.styleEvents, [{ event: 'applyToolWindow', win: w }])
+
+  // Initial settings ready triggers setDisplay, which sets bounds and re-applies tool-window style.
+  await new Promise(setImmediate)
+  assert.deepEqual(f.styleEvents, [
+    { event: 'applyToolWindow', win: w },
+    { event: 'setBounds', win: w },
+    { event: 'applyToolWindow', win: w },
+  ])
+
+  // Explicit display switch re-applies WS_EX_TOOLWINDOW after setBounds.
+  const beforeSetDisplay = f.styleEvents.length
+  f.controller.setDisplay(secondary.id, secondary.bounds)
+  assert.deepEqual(f.styleEvents.slice(beforeSetDisplay), [
+    { event: 'setBounds', win: w },
+    { event: 'applyToolWindow', win: w },
+  ])
+
+  // show() applies WS_EX_TOOLWINDOW once before showInactive() and once inside window.on('show'),
+  // then raises HWND_TOPMOST after showInactive() returns so the overlay covers the taskbar.
+  const beforeShow = f.styleEvents.length
+  assert.equal(await f.controller.show(), true)
+  assert.deepEqual(f.styleEvents.slice(beforeShow), [
+    { event: 'applyToolWindow', win: w },
+    { event: 'showInactive', win: w },
+    { event: 'applyToolWindow', win: w },
+    { event: 'showInactive:end', win: w },
+    { event: 'raiseTopmost', win: w },
+  ])
+  assert.deepEqual(f.toolWindowCalls, [w, w, w, w, w])
+  assert.deepEqual(f.raiseTopmostCalls, [w])
+
+  // Recreating the overlay after close applies WS_EX_TOOLWINDOW to the replacement window instance.
+  w.destroy()
+  const replacement = f.makeWindow()
+  const beforeRecreate = f.styleEvents.length
+  const callsBeforeRecreate = f.toolWindowCalls.length
+  f.controller.start(replacement)
+  assert.deepEqual(f.styleEvents.slice(beforeRecreate), [
+    { event: 'applyToolWindow', win: replacement },
+  ])
+  await new Promise(setImmediate)
+  assert.deepEqual(f.styleEvents.slice(beforeRecreate), [
+    { event: 'applyToolWindow', win: replacement },
+    { event: 'setBounds', win: replacement },
+    { event: 'applyToolWindow', win: replacement },
+  ])
+
+  const beforeReplacementShow = f.styleEvents.length
+  assert.equal(await f.controller.show(), true)
+  assert.deepEqual(f.styleEvents.slice(beforeReplacementShow), [
+    { event: 'applyToolWindow', win: replacement },
+    { event: 'showInactive', win: replacement },
+    { event: 'applyToolWindow', win: replacement },
+    { event: 'showInactive:end', win: replacement },
+    { event: 'raiseTopmost', win: replacement },
+  ])
+  assert.deepEqual(f.toolWindowCalls.slice(callsBeforeRecreate), [
+    replacement,
+    replacement,
+    replacement,
+    replacement,
+  ])
+  assert.deepEqual(f.raiseTopmostCalls, [w, replacement])
+  replacement.destroy()
+})
+
+test('setDisplay unlocks resizable when Windows clamps a fixed-size display switch and show restores drifted bounds above the taskbar', async () => {
+  const primary = {
+    id: 1,
+    bounds: { x: 0, y: 0, width: 2560, height: 1440 },
+  }
+  const secondary = {
+    id: 2,
+    bounds: { x: -1920, y: 252, width: 1920, height: 1080 },
+  }
+  const driftedWorkArea = { x: -1920, y: 252, width: 1920, height: 1032 }
+  const f = fixture({
+    displays: [primary, secondary],
+    clampUnresizable: true,
+    driftBoundsOnShow: driftedWorkArea,
+  })
+  f.settings.display = secondary.id
+  f.settings.displayBounds = { ...secondary.bounds }
+
+  const w = f.makeWindow(primary.bounds)
+  f.controller.start(w)
+  await new Promise(setImmediate)
+  assert.deepEqual(w.bounds, secondary.bounds)
+  assert.deepEqual(w.resizableCalls, [true, false])
+
+  const beforeShow = f.styleEvents.length
+  assert.equal(await f.controller.show(), true)
+  assert.deepEqual(w.bounds, secondary.bounds)
+  assert.deepEqual(f.styleEvents.slice(beforeShow), [
+    { event: 'applyToolWindow', win: w },
+    { event: 'showInactive', win: w },
+    { event: 'applyToolWindow', win: w },
+    { event: 'showInactive:end', win: w },
+    { event: 'setBounds', win: w },
+    { event: 'setResizable:true', win: w },
+    { event: 'setBounds', win: w },
+    { event: 'setResizable:false', win: w },
+    { event: 'applyToolWindow', win: w },
+    { event: 'raiseTopmost', win: w },
+  ])
+  assert.deepEqual(f.raiseTopmostCalls, [w])
   w.destroy()
 })

@@ -4,7 +4,6 @@ import { mount, type VueWrapper } from '@vue/test-utils'
 import * as Vue from 'vue'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import ts from 'typescript'
-import gsap from 'gsap'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
@@ -17,6 +16,9 @@ const source = readFileSync(filename, 'utf8')
 const wrappers: VueWrapper[] = []
 const timers = new Map<number, () => void>()
 let timerId = 0
+const rafCallbacks = new Map<number, (now: number) => void>()
+let rafId = 0
+let now = 1000
 const listeners: Array<
   [
     string,
@@ -25,6 +27,7 @@ const listeners: Array<
   ]
 > = []
 beforeEach(() => {
+  now = 1000
   const add = window.addEventListener.bind(window)
   vi.spyOn(window, 'addEventListener').mockImplementation(
     (name, listener, options) => {
@@ -33,14 +36,30 @@ beforeEach(() => {
       add(name, listener, options)
     },
   )
+  vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+    const id = ++rafId
+    rafCallbacks.set(id, callback)
+    return id
+  })
+  vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+    rafCallbacks.delete(id)
+  })
 })
 const tick = async () => {
   await Vue.nextTick()
-  gsap.ticker.sleep()
+}
+const stepFrame = (deltaMs = 16) => {
+  now += deltaMs
+  const pending = [...rafCallbacks.entries()]
+  rafCallbacks.clear()
+  for (const [, callback] of pending) callback(now)
 }
 
 function fixture(initiallyFocused = false, isGameOverlay = false) {
   const stopIntercept = vi.fn()
+  const frameReadyIds: number[] = []
+  let prepareShowHandler: ((showId: number) => void) | null = null
+  let cancelShowHandler: ((showId: number) => void) | null = null
   const state = Vue.reactive({
     isInputFocused: initiallyFocused,
     isShown: false,
@@ -64,7 +83,6 @@ function fixture(initiallyFocused = false, isGameOverlay = false) {
   const module = { exports: {} as { default: Vue.Component } }
   const imports: Record<string, unknown> = {
     vue: Vue,
-    gsap: { default: gsap, __esModule: true },
     '@/styled-system/css': {
       css: (style: Record<string, unknown>) =>
         style.opacity === 0 ? 'fixture-backdrop' : '',
@@ -82,6 +100,21 @@ function fixture(initiallyFocused = false, isGameOverlay = false) {
     '@/consts.ts': { isGameOverlay },
     '@/electron/events/renderer': {
       emitIPCGameOverlayStopIntercept: stopIntercept,
+      onIPCMessengerPrepareShow: (callback: (showId: number) => void) => {
+        prepareShowHandler = callback
+        return () => {
+          if (prepareShowHandler === callback) prepareShowHandler = null
+        }
+      },
+      onIPCMessengerCancelShow: (callback: (showId: number) => void) => {
+        cancelShowHandler = callback
+        return () => {
+          if (cancelShowHandler === callback) cancelShowHandler = null
+        }
+      },
+      emitIPCMessengerFrameReady: (showId: number) => {
+        frameReadyIds.push(showId)
+      },
     },
   }
   const scheduled = (fn: () => void) => {
@@ -110,8 +143,9 @@ function fixture(initiallyFocused = false, isGameOverlay = false) {
   wrappers.push(wrapper)
   const element = wrapper.element as HTMLElement
   const finishFades = () => {
-    for (const tween of gsap.getTweensOf(element)) tween.progress(1)
-    gsap.ticker.sleep()
+    if (rafCallbacks.size === 0) return
+    stepFrame(16) // anchor frame
+    stepFrame(300) // finish 300ms ease-out
   }
   const flushOldHide = async () => {
     const pending = [...timers.values()]
@@ -149,6 +183,9 @@ function fixture(initiallyFocused = false, isGameOverlay = false) {
     close,
     assertFocusedBackdrop,
     stopIntercept,
+    emitPrepareShow: (showId: number) => prepareShowHandler?.(showId),
+    emitCancelShow: (showId: number) => cancelShowHandler?.(showId),
+    frameReadyIds: () => [...frameReadyIds],
   }
 }
 
@@ -159,8 +196,7 @@ afterEach(() => {
   }
   vi.restoreAllMocks()
   timers.clear()
-  gsap.globalTimeline.clear()
-  gsap.ticker.sleep()
+  rafCallbacks.clear()
   document.body.innerHTML = ''
 })
 
@@ -176,15 +212,17 @@ describe('application backdrop across shortcut reopen', () => {
       window.dispatchEvent(new Event('focus'))
       await tick()
       expect(document.activeElement).toBe(f.input)
-      const fades = gsap.getTweensOf(f.element)
-      expect(fades).toHaveLength(1)
+      expect(rafCallbacks.size).toBe(1)
       let previous = 0
-      for (const progress of [0, 0.1, 0.3, 0.6, 1]) {
-        fades[0].progress(progress)
+      stepFrame(16) // anchor frame at 0
+      expect(Number(f.element.style.opacity)).toBe(0)
+      for (const delta of [30, 60, 90, 120]) {
+        stepFrame(delta)
         const opacity = Number(f.element.style.opacity)
         expect(opacity).toBeGreaterThanOrEqual(previous)
         previous = opacity
       }
+      expect(rafCallbacks.size).toBe(0)
       await f.flushOldHide()
       f.assertFocusedBackdrop()
     }
@@ -231,13 +269,12 @@ describe('application backdrop across shortcut reopen', () => {
     f.wrapper.unmount()
     wrappers.splice(wrappers.indexOf(f.wrapper), 1)
     expect(timers.size).toBe(0)
-    expect(gsap.getTweensOf(f.element)).toHaveLength(0)
-    const animate = vi.spyOn(gsap, 'to')
-    const reset = vi.spyOn(gsap, 'set')
+    expect(rafCallbacks.size).toBe(0)
+    const rafSpy = vi.mocked(window.requestAnimationFrame)
+    rafSpy.mockClear()
     window.dispatchEvent(new Event('blur'))
     window.dispatchEvent(new Event('focus'))
-    expect(animate).not.toHaveBeenCalled()
-    expect(reset).not.toHaveBeenCalled()
+    expect(rafSpy).not.toHaveBeenCalled()
   })
 
   it('restores the backdrop when the input remains focused across close and reopen', async () => {
@@ -274,6 +311,24 @@ describe('application backdrop across shortcut reopen', () => {
     f.finishFades()
     f.assertFocusedBackdrop()
     await f.flushOldHide()
+    f.assertFocusedBackdrop()
+  })
+
+  it('waits two cloaked frames on prepare-show before emitting frame-ready and fading in', async () => {
+    const f = fixture()
+    f.emitPrepareShow(1)
+    await f.open()
+    f.state.isInputFocused = true
+    await tick()
+    expect(Number(f.element.style.opacity)).toBe(0)
+    expect(f.frameReadyIds()).toEqual([])
+    stepFrame(16)
+    expect(Number(f.element.style.opacity)).toBe(0)
+    expect(f.frameReadyIds()).toEqual([])
+    stepFrame(16)
+    expect(Number(f.element.style.opacity)).toBe(0)
+    expect(f.frameReadyIds()).toEqual([1])
+    f.finishFades()
     f.assertFocusedBackdrop()
   })
 })

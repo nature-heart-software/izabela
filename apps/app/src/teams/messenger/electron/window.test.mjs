@@ -13,6 +13,7 @@ test('createMessengerWindow opens borderless on full primary display bounds so t
   let createdOptions
   const appliedBounds = []
   const toolWindowCalls = []
+  const callOrder = []
   let startedWith
 
   class FakeBrowserWindow extends EventEmitter {
@@ -25,12 +26,23 @@ test('createMessengerWindow opens borderless on full primary display bounds so t
     }
     setBounds(bounds) {
       appliedBounds.push(bounds)
+      callOrder.push('setBounds')
     }
-    setAlwaysOnTop() {}
-    setVisibleOnAllWorkspaces() {}
-    setFullScreenable() {}
-    setMenu() {}
-    async loadURL() {}
+    setAlwaysOnTop() {
+      callOrder.push('setAlwaysOnTop')
+    }
+    setVisibleOnAllWorkspaces() {
+      callOrder.push('setVisibleOnAllWorkspaces')
+    }
+    setFullScreenable() {
+      callOrder.push('setFullScreenable')
+    }
+    setMenu() {
+      callOrder.push('setMenu')
+    }
+    async loadURL() {
+      callOrder.push('loadURL')
+    }
   }
 
   const createWindow = loadTypescript(
@@ -53,6 +65,7 @@ test('createMessengerWindow opens borderless on full primary display bounds so t
       '@/utils/electron-window': {
         applyWin32ToolWindowStyle(win) {
           toolWindowCalls.push(win)
+          callOrder.push('applyWin32ToolWindowStyle')
         },
       },
     },
@@ -69,6 +82,15 @@ test('createMessengerWindow opens borderless on full primary display bounds so t
   assert.equal(createdOptions.transparent, true)
   assert.deepEqual(appliedBounds, [primaryDisplay.bounds])
   assert.deepEqual(toolWindowCalls, [win])
+  assert.deepEqual(callOrder, [
+    'setBounds',
+    'setAlwaysOnTop',
+    'setVisibleOnAllWorkspaces',
+    'setFullScreenable',
+    'setMenu',
+    'applyWin32ToolWindowStyle',
+    'loadURL',
+  ])
   win.emit('ready-to-show')
   assert.equal(startedWith, win)
 })

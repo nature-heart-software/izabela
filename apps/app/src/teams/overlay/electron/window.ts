@@ -6,9 +6,10 @@ import electronOverlayWindow from '@/teams/overlay/modules/electron-overlay-wind
 import { applyWin32ToolWindowStyle } from '@/utils/electron-window'
 
 const createWindow = async (name: string): Promise<BrowserWindow> => {
+  const primaryDisplay = screen.getPrimaryDisplay()
   const window = new BrowserWindow({
+    ...primaryDisplay.bounds,
     show: false,
-    fullscreen: true,
     transparent: true,
     frame: false,
     resizable: false,
@@ -26,11 +27,10 @@ const createWindow = async (name: string): Promise<BrowserWindow> => {
   window.webContents.setMaxListeners(Infinity)
 
   {
-    const primaryDisplay = screen.getPrimaryDisplay()
     window.setBounds(primaryDisplay.bounds)
 
     // https://github.com/electron/electron/issues/10078#issuecomment-331581160
-    window.setAlwaysOnTop(true)
+    window.setAlwaysOnTop(true, 'screen-saver', 1)
     window.setVisibleOnAllWorkspaces(true)
     window.setFullScreenable(false)
     window.setIgnoreMouseEvents(true)
