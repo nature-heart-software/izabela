@@ -133,15 +133,16 @@ if (isGameOverlay) {
 
 watch(
   // Makes sure all conditions are met to focus or blur properly
-  () => [
-    messengerWindowStore.isFocused,
-    messengerWindowStore.focusContext,
-    messengerWindowStore.isShown,
-  ],
-  () => {
-    if (messengerWindowStore.isFocused) {
+  () =>
+    [
+      messengerWindowStore.isFocused,
+      messengerWindowStore.focusContext,
+      messengerWindowStore.isShown,
+    ] as const,
+  ([isFocused, , isShown], [, , wasShown]) => {
+    if (isShown && isFocused) {
       onWindowFocus()
-    } else {
+    } else if (!isShown || (wasShown && !isFocused)) {
       onWindowBlur()
     }
   },

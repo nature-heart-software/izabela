@@ -28,6 +28,9 @@ function fixture({
   screenToDipPoint = (point) => point,
   clampUnresizable = false,
   driftBoundsOnShow = null,
+  enableCloak = false,
+  throwOnPrepareShow = false,
+  loadingMainFrame = false,
 } = {}) {
   const window = new EventEmitter()
   let bounds = { ...displays[0].bounds }
@@ -38,10 +41,18 @@ function fixture({
   let destroyed = false
   let nativeFocuses = 0
   let paintRequests = 0
+  let invalidations = 0
   let restarts = 0
   let altDown = false
   let mouse
-  const timers = []
+  let nextTimerId = 1
+  const timers = new Map()
+  const cloakCalls = []
+  const raiseTopmostCalls = []
+  const prepareShowCalls = []
+  const cancelShowCalls = []
+  const lifecycleEvents = []
+  let frameReadyHandler = null
   let patches = 0
   let foregroundLookups = 0
   const toolWindowCalls = []
@@ -66,8 +77,10 @@ function fixture({
     setResizable(next) {
       resizable = next
       resizableCalls.push(next)
+      styleEvents.push(`setResizable:${next}`)
     },
     setBounds(nextBounds) {
+      styleEvents.push('setBounds')
       if (clampUnresizable && !resizable) {
         bounds = { ...nextBounds, width: bounds.width, height: bounds.height }
         return
@@ -78,13 +91,16 @@ function fixture({
       const wasVisible = visible
       visible = true
       styleEvents.push('show')
+      lifecycleEvents.push('show')
       if (!wasVisible && driftBoundsOnShow) {
         bounds = { ...driftBoundsOnShow }
       }
       if (!wasVisible) window.emit('show')
+      styleEvents.push('show:end')
     },
     hide() {
       visible = false
+      lifecycleEvents.push('hide')
       window.emit('hide')
     },
     focus() {
@@ -104,9 +120,15 @@ function fixture({
       styleEvents.push(`setIgnoreMouseEvents:${value}`)
     },
     webContents: {
+      isDestroyed: () => destroyed,
+      isLoadingMainFrame: () => loadingMainFrame,
       executeJavaScript() {
         paintRequests++
         throw new Error('Window hiding must not depend on renderer paint')
+      },
+      invalidate() {
+        invalidations++
+        lifecycleEvents.push('invalidate')
       },
       setWindowOpenHandler() {},
     },
@@ -165,6 +187,34 @@ function fixture({
           toolWindowCalls.push(win)
           styleEvents.push('applyToolWindow')
         },
+        setWin32WindowCloak: (_win, cloaked) => {
+          if (!enableCloak) return false
+          cloakCalls.push(cloaked)
+          lifecycleEvents.push(`cloak:${cloaked}`)
+          return true
+        },
+        raiseWin32TopmostWindow: (win) => {
+          raiseTopmostCalls.push(win)
+          return true
+        },
+      },
+      '@/electron/events/main': {
+        emitIPCMessengerPrepareShow: (showId) => {
+          prepareShowCalls.push(showId)
+          lifecycleEvents.push(`prepare-show:${showId}`)
+          if (throwOnPrepareShow) {
+            throw new Error(
+              "[electron-postman]: Process 'messenger' is not registered",
+            )
+          }
+        },
+        emitIPCMessengerCancelShow: (showId) => {
+          cancelShowCalls.push(showId)
+          lifecycleEvents.push(`cancel-show:${showId}`)
+        },
+        onIPCMessengerFrameReady: (handler) => {
+          frameReadyHandler = handler
+        },
       },
       '@/electron/game-overlay.ts': { isProcessHooked: () => false },
       forcefocus: {
@@ -196,11 +246,21 @@ function fixture({
         },
       },
     },
-    { setTimeout: (fn) => timers.push(fn) },
+    {
+      setTimeout: (fn) => {
+        const id = nextTimerId++
+        timers.set(id, fn)
+        return id
+      },
+      clearTimeout: (id) => {
+        timers.delete(id)
+      },
+    },
   )
   const controller = ElectronMessengerWindow()
   return {
     controller,
+    window,
     restarts: () => restarts,
     patches: () => patches,
     foregroundLookups: () => foregroundLookups,
@@ -229,7 +289,19 @@ function fixture({
     moveWindow: (display) => window.setBounds(display.bounds),
     visible: () => visible,
     paintRequests: () => paintRequests,
-    flush: () => timers.splice(0).forEach((fn) => fn()),
+    invalidations: () => invalidations,
+    cloakCalls: () => [...cloakCalls],
+    raiseTopmostCalls: () => [...raiseTopmostCalls],
+    prepareShowCalls: () => [...prepareShowCalls],
+    cancelShowCalls: () => [...cancelShowCalls],
+    pendingTimers: () => timers.size,
+    emitFrameReady: (showId) => frameReadyHandler?.(showId),
+    lifecycleEvents: () => [...lifecycleEvents],
+    flush: () => {
+      const pending = [...timers.values()]
+      timers.clear()
+      pending.forEach((fn) => fn())
+    },
     nativeFocuses: () => nativeFocuses,
     setAltDown: (value) => {
       altDown = value
@@ -464,20 +536,144 @@ test('repeated mouse movement inside a focused messenger avoids redundant store 
   assert.equal(f.foregroundLookups(), lookupsAfterFocus)
 })
 
-test('WS_EX_TOOLWINDOW is applied before showing and re-asserted across focus and blur transitions', async () => {
+test('WS_EX_TOOLWINDOW is applied with the window instance across start, show, focus, blur, and clamped setDisplay transitions', async () => {
   const f = fixture()
   await f.start()
-  assert.equal(f.toolWindowCalls().length >= 1, true)
+  assert.deepEqual(f.toolWindowCalls(), [f.window])
+  assert.deepEqual(f.styleEvents(), ['applyToolWindow'])
 
+  const beforeFocus = f.styleEvents().length
   f.controller.focus('keyboard')
-  const eventsAfterFocus = f.styleEvents()
-  const ignoreFalseIdx = eventsAfterFocus.indexOf('setIgnoreMouseEvents:false')
-  const showIdx = eventsAfterFocus.indexOf('show')
-  const focusIdx = eventsAfterFocus.indexOf('focus')
-  assert.ok(ignoreFalseIdx !== -1 && showIdx > ignoreFalseIdx)
-  assert.equal(eventsAfterFocus[ignoreFalseIdx + 1], 'applyToolWindow')
-  assert.equal(eventsAfterFocus[focusIdx + 1], 'applyToolWindow')
+  assert.deepEqual(f.styleEvents().slice(beforeFocus), [
+    'setFocusable:true',
+    'setIgnoreMouseEvents:false',
+    'applyToolWindow',
+    'show',
+    'applyToolWindow',
+    'show:end',
+    'focus',
+    'applyToolWindow',
+  ])
 
+  const beforeBlur = f.styleEvents().length
   await f.controller.blur()
-  assert.equal(f.styleEvents().at(-1), 'applyToolWindow')
+  assert.deepEqual(f.styleEvents().slice(beforeBlur), [
+    'blur',
+    'setIgnoreMouseEvents:true',
+    'setFocusable:false',
+    'applyToolWindow',
+  ])
+
+  // Direct window 'show' event listener re-applies WS_EX_TOOLWINDOW with the actual window instance.
+  const beforeShowEvent = f.styleEvents().length
+  f.window.emit('show')
+  assert.deepEqual(f.styleEvents().slice(beforeShowEvent), ['applyToolWindow'])
+  assert.deepEqual(f.toolWindowCalls(), [
+    f.window,
+    f.window,
+    f.window,
+    f.window,
+    f.window,
+    f.window,
+  ])
+
+  // setDisplay unclamping branch (setResizable(true) -> setBounds -> setResizable(false)) re-applies WS_EX_TOOLWINDOW.
+  const fClamped = fixture({ clampUnresizable: true })
+  await fClamped.start()
+  const callsBeforeSetDisplay = fClamped.toolWindowCalls().length
+  const eventsBeforeSetDisplay = fClamped.styleEvents().length
+  fClamped.controller.setDisplay(secondaryDisplay.id, secondaryDisplay.bounds)
+  assert.deepEqual(fClamped.styleEvents().slice(eventsBeforeSetDisplay), [
+    'setBounds',
+    'setResizable:true',
+    'setBounds',
+    'setResizable:false',
+    'applyToolWindow',
+  ])
+  assert.deepEqual(fClamped.toolWindowCalls().slice(callsBeforeSetDisplay), [
+    fClamped.window,
+  ])
+})
+
+test('showing a hidden window cloaks via DWM until renderer confirms fresh frame, ignores mouse blur/click while cloaked, and uncloaks cleanly on fallback or hide', async () => {
+  const f = fixture({ enableCloak: true })
+  await f.start()
+  f.settings.hideWindowOnClickOutside = true
+  f.controller.focus('keyboard')
+  assert.deepEqual(f.lifecycleEvents(), [
+    'cloak:true',
+    'prepare-show:1',
+    'show',
+    'invalidate',
+  ])
+  assert.deepEqual(f.cloakCalls(), [true])
+  assert.deepEqual(f.prepareShowCalls(), [1])
+  assert.equal(f.invalidations(), 1)
+  assert.equal(f.pendingTimers(), 1)
+
+  // Moving or clicking outside while still cloaked must not blur or hide the opening window.
+  f.move(200, 200)
+  f.click(200, 200)
+  assert.equal(f.focused(), true)
+  assert.equal(f.visible(), true)
+
+  // Renderer confirms the clean opacity:0 frame -> uncloaks immediately, raises topmost above taskbar, and clears fallback timer.
+  f.emitFrameReady(1)
+  assert.deepEqual(f.cloakCalls(), [true, false])
+  assert.deepEqual(f.raiseTopmostCalls(), [f.window])
+  assert.equal(f.pendingTimers(), 0)
+
+  // Refocusing an already visible window does not re-cloak or invalidate.
+  await f.controller.blur()
+  f.controller.focus('mouse')
+  assert.deepEqual(f.cloakCalls(), [true, false])
+  assert.equal(f.invalidations(), 1)
+
+  // Hiding immediately while cloaked cancels reveal, clears fallback timer, and uncloaks after hide without blocking on renderer paint.
+  await f.controller.hide()
+  assert.equal(f.paintRequests(), 0)
+  f.controller.focus('keyboard')
+  const secondShowId = f.prepareShowCalls().at(-1)
+  assert.deepEqual(f.cloakCalls(), [true, false, true])
+  assert.equal(f.pendingTimers(), 1)
+  await f.controller.hide()
+  assert.deepEqual(f.cloakCalls(), [true, false, true, false])
+  assert.deepEqual(f.raiseTopmostCalls(), [f.window])
+  assert.deepEqual(f.cancelShowCalls(), [secondShowId])
+  assert.equal(f.pendingTimers(), 0)
+
+  // Starting the next show cycle and receiving a stale frame-ready from the cancelled cycle must NOT prematurely uncloak it.
+  f.controller.focus('keyboard')
+  assert.deepEqual(f.cloakCalls(), [true, false, true, false, true])
+  f.emitFrameReady(secondShowId)
+  assert.deepEqual(f.cloakCalls(), [true, false, true, false, true])
+
+  // If frame-ready(3) never arrives, the bounded fallback still uncloaks and raises the visible window.
+  f.flush()
+  assert.deepEqual(f.cloakCalls(), [true, false, true, false, true, false])
+  assert.deepEqual(f.raiseTopmostCalls(), [f.window, f.window])
+})
+
+test('startup IPC registration failure or loading mainFrame falls back cleanly without bricking focus or leaving the window cloaked', async () => {
+  const fThrow = fixture({ enableCloak: true, throwOnPrepareShow: true })
+  await fThrow.start()
+  fThrow.controller.focus('keyboard')
+  assert.equal(fThrow.visible(), true)
+  assert.equal(fThrow.focused(), true)
+  assert.deepEqual(fThrow.cloakCalls(), [true, false])
+  assert.deepEqual(fThrow.raiseTopmostCalls(), [])
+  assert.equal(fThrow.pendingTimers(), 0)
+
+  const fLoading = fixture({ enableCloak: true, loadingMainFrame: true })
+  await fLoading.start()
+  fLoading.controller.focus('keyboard')
+  assert.equal(fLoading.visible(), true)
+  assert.equal(fLoading.focused(), true)
+  assert.deepEqual(fLoading.cloakCalls(), [])
+  assert.deepEqual(fLoading.prepareShowCalls(), [])
+
+  const fNoCloak = fixture({ enableCloak: false })
+  await fNoCloak.start()
+  fNoCloak.controller.focus('keyboard')
+  assert.deepEqual(fNoCloak.prepareShowCalls(), [])
 })

@@ -67,3 +67,48 @@ export const onIPCApplyProfile = (callback: (id: string) => void) => {
     ipc.on(process, 'apply-profile', callback)
   })
 }
+
+const messengerPrepareShowListeners = new Set<(showId: number) => void>()
+const messengerCancelShowListeners = new Set<(showId: number) => void>()
+
+export const onIPCMessengerPrepareShow = (
+  callback: (showId: number) => void,
+) => {
+  if (messengerPrepareShowListeners.size === 0) {
+    ipc.on(mainProcess, 'messenger-prepare-show', (showId: number) => {
+      for (const listener of [...messengerPrepareShowListeners]) {
+        listener(showId)
+      }
+    })
+  }
+  messengerPrepareShowListeners.add(callback)
+  return () => {
+    messengerPrepareShowListeners.delete(callback)
+    if (messengerPrepareShowListeners.size === 0) {
+      ipc.removeAllListeners(mainProcess, 'messenger-prepare-show')
+    }
+  }
+}
+
+export const onIPCMessengerCancelShow = (
+  callback: (showId: number) => void,
+) => {
+  if (messengerCancelShowListeners.size === 0) {
+    ipc.on(mainProcess, 'messenger-cancel-show', (showId: number) => {
+      for (const listener of [...messengerCancelShowListeners]) {
+        listener(showId)
+      }
+    })
+  }
+  messengerCancelShowListeners.add(callback)
+  return () => {
+    messengerCancelShowListeners.delete(callback)
+    if (messengerCancelShowListeners.size === 0) {
+      ipc.removeAllListeners(mainProcess, 'messenger-cancel-show')
+    }
+  }
+}
+
+export const emitIPCMessengerFrameReady = (showId: number) => {
+  ipc.sendTo(mainProcess, 'messenger-frame-ready', showId)
+}

@@ -77,6 +77,7 @@ function fixture() {
   }
 
   return {
+    mainEvents,
     createRenderer,
     sends,
     errors,
@@ -154,4 +155,47 @@ test('error reporting remains main-only across overlay creation and destruction'
       channel: 'electron-postman-messenger-game-overlay-error',
     },
   ])
+})
+
+test('messenger prepare-show, cancel-show, and frame-ready IPC isolate per-subscriber cleanup', async () => {
+  const f = fixture()
+  const messenger = f.createRenderer('messenger')
+  await f.flush()
+
+  const receivedA = []
+  const receivedB = []
+  const cancelled = []
+  const frameReady = []
+  f.mainEvents.onIPCMessengerFrameReady((id) => frameReady.push(id))
+
+  const unsubA = messenger.onIPCMessengerPrepareShow((id) => receivedA.push(id))
+  const unsubB = messenger.onIPCMessengerPrepareShow((id) => receivedB.push(id))
+  const unsubCancel = messenger.onIPCMessengerCancelShow((id) =>
+    cancelled.push(id),
+  )
+
+  f.mainEvents.emitIPCMessengerPrepareShow(1)
+  await f.flush()
+  assert.deepEqual(receivedA, [1])
+  assert.deepEqual(receivedB, [1])
+
+  // Removing subscriber A must leave subscriber B active.
+  unsubA()
+  f.mainEvents.emitIPCMessengerPrepareShow(2)
+  f.mainEvents.emitIPCMessengerCancelShow(2)
+  messenger.emitIPCMessengerFrameReady(2)
+  await f.flush()
+  assert.deepEqual(receivedA, [1])
+  assert.deepEqual(receivedB, [1, 2])
+  assert.deepEqual(cancelled, [2])
+  assert.deepEqual(frameReady, [2])
+
+  // Removing the last subscriber cleans up the underlying channel listener.
+  unsubB()
+  unsubCancel()
+  f.mainEvents.emitIPCMessengerPrepareShow(3)
+  f.mainEvents.emitIPCMessengerCancelShow(3)
+  await f.flush()
+  assert.deepEqual(receivedB, [1, 2])
+  assert.deepEqual(cancelled, [2])
 })
