@@ -10,12 +10,18 @@ const displayUtils = loadTypescript(
   ),
 )
 
-function fixture({ displays = [{ id: 1, bounds: {} }], canBlock = true } = {}) {
+function fixture({
+  displays = [{ id: 1, bounds: {} }],
+  canBlock = true,
+  clampUnresizable = false,
+  driftBoundsOnShow = null,
+} = {}) {
   const keys = new Set(),
     timers = new Map(),
     blocks = [],
     commands = [],
     toolWindowCalls = [],
+    raiseTopmostCalls = [],
     styleEvents = []
   let released = true,
     nextTimer = 0,
@@ -97,6 +103,11 @@ function fixture({ displays = [{ id: 1, bounds: {} }], canBlock = true } = {}) {
           toolWindowCalls.push(win)
           styleEvents.push({ event: 'applyToolWindow', win })
         },
+        raiseWin32TopmostWindow: (win) => {
+          raiseTopmostCalls.push(win)
+          styleEvents.push({ event: 'raiseTopmost', win })
+          return true
+        },
       },
     },
     {
@@ -107,10 +118,14 @@ function fixture({ displays = [{ id: 1, bounds: {} }], canBlock = true } = {}) {
       clearTimeout: (id) => timers.delete(id),
     },
   ).default
-  const makeWindow = () => {
+  const makeWindow = (initialBounds = null) => {
+    let resizable = false
+    const resizableCalls = []
     const w = Object.assign(new EventEmitter(), {
       destroyed: false,
       visible: false,
+      bounds: initialBounds ? { ...initialBounds } : undefined,
+      resizableCalls,
       webContents: { zoomLevel: 0 },
       isDestroyed() {
         return this.destroyed
@@ -125,18 +140,37 @@ function fixture({ displays = [{ id: 1, bounds: {} }], canBlock = true } = {}) {
       showInactive() {
         this.visible = true
         styleEvents.push({ event: 'showInactive', win: this })
+        if (driftBoundsOnShow) {
+          this.bounds = { ...driftBoundsOnShow }
+        }
         this.emit('show')
         styleEvents.push({ event: 'showInactive:end', win: this })
       },
+      setResizable(next) {
+        resizable = next
+        resizableCalls.push(next)
+        styleEvents.push({ event: `setResizable:${next}`, win: this })
+      },
       setBounds(bounds) {
-        this.bounds = { ...bounds }
         styleEvents.push({ event: 'setBounds', win: this })
+        if (clampUnresizable && !resizable && this.bounds) {
+          this.bounds = {
+            ...bounds,
+            width: this.bounds.width,
+            height: this.bounds.height,
+          }
+          return
+        }
+        this.bounds = { ...bounds }
       },
       destroy() {
         this.destroyed = true
         this.emit('closed')
       },
     })
+    if (initialBounds) {
+      w.getBounds = () => ({ ...w.bounds })
+    }
     return w
   }
   return {
@@ -149,6 +183,7 @@ function fixture({ displays = [{ id: 1, bounds: {} }], canBlock = true } = {}) {
     makeWindow,
     commands,
     toolWindowCalls,
+    raiseTopmostCalls,
     styleEvents,
     release() {
       released = true
@@ -486,7 +521,7 @@ test('WS_EX_TOOLWINDOW is applied on overlay start, show, setDisplay, and recrea
   ])
 
   // show() applies WS_EX_TOOLWINDOW once before showInactive() and once inside window.on('show'),
-  // without a redundant third call after showInactive() returns.
+  // then raises HWND_TOPMOST after showInactive() returns so the overlay covers the taskbar.
   const beforeShow = f.styleEvents.length
   assert.equal(await f.controller.show(), true)
   assert.deepEqual(f.styleEvents.slice(beforeShow), [
@@ -494,8 +529,10 @@ test('WS_EX_TOOLWINDOW is applied on overlay start, show, setDisplay, and recrea
     { event: 'showInactive', win: w },
     { event: 'applyToolWindow', win: w },
     { event: 'showInactive:end', win: w },
+    { event: 'raiseTopmost', win: w },
   ])
   assert.deepEqual(f.toolWindowCalls, [w, w, w, w, w])
+  assert.deepEqual(f.raiseTopmostCalls, [w])
 
   // Recreating the overlay after close applies WS_EX_TOOLWINDOW to the replacement window instance.
   w.destroy()
@@ -520,6 +557,7 @@ test('WS_EX_TOOLWINDOW is applied on overlay start, show, setDisplay, and recrea
     { event: 'showInactive', win: replacement },
     { event: 'applyToolWindow', win: replacement },
     { event: 'showInactive:end', win: replacement },
+    { event: 'raiseTopmost', win: replacement },
   ])
   assert.deepEqual(f.toolWindowCalls.slice(callsBeforeRecreate), [
     replacement,
@@ -527,5 +565,49 @@ test('WS_EX_TOOLWINDOW is applied on overlay start, show, setDisplay, and recrea
     replacement,
     replacement,
   ])
+  assert.deepEqual(f.raiseTopmostCalls, [w, replacement])
   replacement.destroy()
+})
+
+test('setDisplay unlocks resizable when Windows clamps a fixed-size display switch and show restores drifted bounds above the taskbar', async () => {
+  const primary = {
+    id: 1,
+    bounds: { x: 0, y: 0, width: 2560, height: 1440 },
+  }
+  const secondary = {
+    id: 2,
+    bounds: { x: -1920, y: 252, width: 1920, height: 1080 },
+  }
+  const driftedWorkArea = { x: -1920, y: 252, width: 1920, height: 1032 }
+  const f = fixture({
+    displays: [primary, secondary],
+    clampUnresizable: true,
+    driftBoundsOnShow: driftedWorkArea,
+  })
+  f.settings.display = secondary.id
+  f.settings.displayBounds = { ...secondary.bounds }
+
+  const w = f.makeWindow(primary.bounds)
+  f.controller.start(w)
+  await new Promise(setImmediate)
+  assert.deepEqual(w.bounds, secondary.bounds)
+  assert.deepEqual(w.resizableCalls, [true, false])
+
+  const beforeShow = f.styleEvents.length
+  assert.equal(await f.controller.show(), true)
+  assert.deepEqual(w.bounds, secondary.bounds)
+  assert.deepEqual(f.styleEvents.slice(beforeShow), [
+    { event: 'applyToolWindow', win: w },
+    { event: 'showInactive', win: w },
+    { event: 'applyToolWindow', win: w },
+    { event: 'showInactive:end', win: w },
+    { event: 'setBounds', win: w },
+    { event: 'setResizable:true', win: w },
+    { event: 'setBounds', win: w },
+    { event: 'setResizable:false', win: w },
+    { event: 'applyToolWindow', win: w },
+    { event: 'raiseTopmost', win: w },
+  ])
+  assert.deepEqual(f.raiseTopmostCalls, [w])
+  w.destroy()
 })

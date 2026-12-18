@@ -172,6 +172,8 @@ test('exported Win32 constants match official Win32 values', () => {
   assert.equal(f.api.WS_EX_TOOLWINDOW, 0x80)
   assert.equal(f.api.WS_EX_APPWINDOW, 0x40000)
   assert.equal(f.api.TOOL_WINDOW_SWP_FLAGS, 0x0637)
+  assert.equal(f.api.HWND_TOPMOST, -1)
+  assert.equal(f.api.TOPMOST_RAISE_SWP_FLAGS, 0x0213)
   assert.equal(f.api.DWMWA_CLOAK, 13)
 })
 
@@ -200,7 +202,11 @@ test('applyWin32ToolWindowStyle sets WS_EX_TOOLWINDOW, strips WS_EX_APPWINDOW, a
       'intptr_t __stdcall SetWindowLongPtrW(uintptr_t hWnd, int nIndex, intptr_t dwNewLong)',
     ),
   )
-  assert.ok(f.boundSignatures.some((s) => s.includes('SetWindowPos(')))
+  assert.ok(
+    f.boundSignatures.includes(
+      'int __stdcall SetWindowPos(uintptr_t hWnd, intptr_t hWndInsertAfter, int X, int Y, int cx, int cy, uint32_t uFlags)',
+    ),
+  )
   assert.ok(f.boundSignatures.some((s) => s.includes('SetLastError(')))
   assert.ok(f.boundSignatures.some((s) => s.includes('GetLastError(')))
 
@@ -644,4 +650,84 @@ test('setWin32WindowCloak calls DwmSetWindowAttribute(DWMWA_CLOAK) on Windows an
     throwOnCall: 'DwmSetWindowAttribute',
   })
   assert.equal(throwingDwm.api.setWin32WindowCloak(win, true), false)
+})
+
+test('raiseWin32TopmostWindow calls SetWindowPos(HWND_TOPMOST) without activating and handles errors safely', () => {
+  const f = loadElectronWindow({ platform: 'win32', arch: 'x64' })
+  const win = {
+    isDestroyed: () => false,
+    getNativeWindowHandle: () => makeHwndBuffer(0x55aa11, 8),
+  }
+
+  assert.equal(f.api.raiseWin32TopmostWindow(win), true)
+  assert.deepEqual(f.loadedLibs, ['user32.dll', 'kernel32.dll'])
+  assert.deepEqual(f.calls, [
+    {
+      fn: 'SetWindowPos',
+      hwnd: 0x55aa11n,
+      insertAfter: -1,
+      x: 0,
+      y: 0,
+      cx: 0,
+      cy: 0,
+      flags: 0x0213,
+    },
+  ])
+
+  const mac = loadElectronWindow({ platform: 'darwin' })
+  assert.equal(mac.api.raiseWin32TopmostWindow(win), false)
+  assert.deepEqual(mac.loadedLibs, [])
+
+  assert.equal(f.api.raiseWin32TopmostWindow(null), false)
+  assert.equal(f.api.raiseWin32TopmostWindow(undefined), false)
+  assert.equal(
+    f.api.raiseWin32TopmostWindow({
+      isDestroyed: () => true,
+      getNativeWindowHandle: () => makeHwndBuffer(1, 8),
+    }),
+    false,
+  )
+  assert.equal(
+    f.api.raiseWin32TopmostWindow({
+      isDestroyed: () => false,
+      getNativeWindowHandle: () => makeHwndBuffer(0, 8),
+    }),
+    false,
+  )
+  assert.equal(
+    f.api.raiseWin32TopmostWindow({
+      isDestroyed: () => false,
+      getNativeWindowHandle: () => Buffer.alloc(2),
+    }),
+    false,
+  )
+  assert.equal(
+    f.api.raiseWin32TopmostWindow({
+      isDestroyed: () => false,
+      getNativeWindowHandle: () => {
+        throw new Error('Object has been destroyed')
+      },
+    }),
+    false,
+  )
+
+  const zeroResult = loadElectronWindow({
+    platform: 'win32',
+    setWindowPosResult: 0,
+  })
+  assert.equal(zeroResult.api.raiseWin32TopmostWindow(win), false)
+
+  const failingLoad = loadElectronWindow({
+    platform: 'win32',
+    throwOnLoad: 'user32.dll',
+  })
+  assert.equal(failingLoad.api.raiseWin32TopmostWindow(win), false)
+  assert.equal(failingLoad.api.raiseWin32TopmostWindow(win), false)
+  assert.deepEqual(failingLoad.loadedLibs, ['user32.dll'])
+
+  const throwingPos = loadElectronWindow({
+    platform: 'win32',
+    throwOnCall: 'SetWindowPos',
+  })
+  assert.equal(throwingPos.api.raiseWin32TopmostWindow(win), false)
 })

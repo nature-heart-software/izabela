@@ -48,6 +48,7 @@ function fixture({
   let nextTimerId = 1
   const timers = new Map()
   const cloakCalls = []
+  const raiseTopmostCalls = []
   const prepareShowCalls = []
   const cancelShowCalls = []
   const lifecycleEvents = []
@@ -192,6 +193,10 @@ function fixture({
           lifecycleEvents.push(`cloak:${cloaked}`)
           return true
         },
+        raiseWin32TopmostWindow: (win) => {
+          raiseTopmostCalls.push(win)
+          return true
+        },
       },
       '@/electron/events/main': {
         emitIPCMessengerPrepareShow: (showId) => {
@@ -286,6 +291,7 @@ function fixture({
     paintRequests: () => paintRequests,
     invalidations: () => invalidations,
     cloakCalls: () => [...cloakCalls],
+    raiseTopmostCalls: () => [...raiseTopmostCalls],
     prepareShowCalls: () => [...prepareShowCalls],
     cancelShowCalls: () => [...cancelShowCalls],
     pendingTimers: () => timers.size,
@@ -611,9 +617,10 @@ test('showing a hidden window cloaks via DWM until renderer confirms fresh frame
   assert.equal(f.focused(), true)
   assert.equal(f.visible(), true)
 
-  // Renderer confirms the clean opacity:0 frame -> uncloaks immediately and clears fallback timer.
+  // Renderer confirms the clean opacity:0 frame -> uncloaks immediately, raises topmost above taskbar, and clears fallback timer.
   f.emitFrameReady(1)
   assert.deepEqual(f.cloakCalls(), [true, false])
+  assert.deepEqual(f.raiseTopmostCalls(), [f.window])
   assert.equal(f.pendingTimers(), 0)
 
   // Refocusing an already visible window does not re-cloak or invalidate.
@@ -631,6 +638,7 @@ test('showing a hidden window cloaks via DWM until renderer confirms fresh frame
   assert.equal(f.pendingTimers(), 1)
   await f.controller.hide()
   assert.deepEqual(f.cloakCalls(), [true, false, true, false])
+  assert.deepEqual(f.raiseTopmostCalls(), [f.window])
   assert.deepEqual(f.cancelShowCalls(), [secondShowId])
   assert.equal(f.pendingTimers(), 0)
 
@@ -640,9 +648,10 @@ test('showing a hidden window cloaks via DWM until renderer confirms fresh frame
   f.emitFrameReady(secondShowId)
   assert.deepEqual(f.cloakCalls(), [true, false, true, false, true])
 
-  // If frame-ready(3) never arrives, the bounded fallback still uncloaks the visible window.
+  // If frame-ready(3) never arrives, the bounded fallback still uncloaks and raises the visible window.
   f.flush()
   assert.deepEqual(f.cloakCalls(), [true, false, true, false, true, false])
+  assert.deepEqual(f.raiseTopmostCalls(), [f.window, f.window])
 })
 
 test('startup IPC registration failure or loading mainFrame falls back cleanly without bricking focus or leaving the window cloaked', async () => {
@@ -652,6 +661,7 @@ test('startup IPC registration failure or loading mainFrame falls back cleanly w
   assert.equal(fThrow.visible(), true)
   assert.equal(fThrow.focused(), true)
   assert.deepEqual(fThrow.cloakCalls(), [true, false])
+  assert.deepEqual(fThrow.raiseTopmostCalls(), [])
   assert.equal(fThrow.pendingTimers(), 0)
 
   const fLoading = fixture({ enableCloak: true, loadingMainFrame: true })

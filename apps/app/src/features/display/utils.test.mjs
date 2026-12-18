@@ -67,6 +67,7 @@ function loadWindow(filename, name, settings) {
     },
     '@/utils/electron-window': {
       applyWin32ToolWindowStyle() {},
+      raiseWin32TopmostWindow() {},
     },
   }
   const module = loadTypescript(

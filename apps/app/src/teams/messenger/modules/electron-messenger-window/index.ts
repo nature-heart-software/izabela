@@ -11,6 +11,7 @@ import { Deferred } from '@packages/toolbox'
 import {
   applyWin32ToolWindowStyle,
   getNativeWindowHandleInt,
+  raiseWin32TopmostWindow,
   setWin32WindowCloak,
 } from '@/utils/electron-window'
 import {
@@ -39,7 +40,8 @@ export const ElectronMessengerWindow = () => {
   let hitboxesStore: ReturnType<typeof useHitboxesStore> | undefined
   let settingsStore: ReturnType<typeof useSettingsStore> | undefined
   let messengerWindowStore:
-    ReturnType<typeof useMessengerWindowStore> | undefined
+    | ReturnType<typeof useMessengerWindowStore>
+    | undefined
   const ready = Deferred<BrowserWindow>()
   const isReady = () => ready.promise
   let foregroundWindow: string | number | null = null
@@ -74,6 +76,9 @@ export const ElectronMessengerWindow = () => {
     if (!isCloakedForShow) return
     isCloakedForShow = false
     setWin32WindowCloak(window, false)
+    if (window && !window.isDestroyed?.() && window.isVisible?.()) {
+      raiseWin32TopmostWindow(window)
+    }
   }
 
   const cloakWindowForFreshFrame = (window: BrowserWindow): number | null => {
@@ -190,7 +195,7 @@ export const ElectronMessengerWindow = () => {
           const wasVisible = window.isVisible()
           const hasDisplaySetting = Boolean(
             settingsStore &&
-            ('display' in settingsStore || 'displayBounds' in settingsStore),
+              ('display' in settingsStore || 'displayBounds' in settingsStore),
           )
           if (!wasVisible && hasDisplaySetting && settingsStore) {
             setDisplay(settingsStore.display, settingsStore.displayBounds)

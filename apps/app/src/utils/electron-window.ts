@@ -6,6 +6,7 @@ export const GWL_EXSTYLE = -20
 export const WS_EX_TOOLWINDOW = 0x00000080
 export const WS_EX_APPWINDOW = 0x00040000
 export const DWMWA_CLOAK = 13
+export const HWND_TOPMOST = -1
 
 const SWP_NOSIZE = 0x0001
 const SWP_NOMOVE = 0x0002
@@ -23,6 +24,9 @@ export const TOOL_WINDOW_SWP_FLAGS =
   SWP_FRAMECHANGED |
   SWP_NOOWNERZORDER |
   SWP_NOSENDCHANGING
+
+export const TOPMOST_RAISE_SWP_FLAGS =
+  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER
 
 type Win32WindowStyleApi = {
   getWindowExStyle: (hwnd: bigint, index: number) => number | bigint
@@ -101,7 +105,7 @@ const getWin32WindowStyleApi = (): Win32WindowStyleApi | null => {
           'uint32_t __stdcall SetWindowLongW(uintptr_t hWnd, int nIndex, uint32_t dwNewLong)',
         )
     const setWindowPos = user32.func(
-      'int __stdcall SetWindowPos(uintptr_t hWnd, uintptr_t hWndInsertAfter, int X, int Y, int cx, int cy, uint32_t uFlags)',
+      'int __stdcall SetWindowPos(uintptr_t hWnd, intptr_t hWndInsertAfter, int X, int Y, int cx, int cy, uint32_t uFlags)',
     )
     const setLastError = kernel32.func(
       'void __stdcall SetLastError(uint32_t dwErrCode)',
@@ -196,6 +200,42 @@ export const applyWin32ToolWindowStyle = (
     return api.setWindowPos(hwnd, 0, 0, 0, 0, 0, TOOL_WINDOW_SWP_FLAGS) !== 0
   } catch (error) {
     console.error('Failed to apply Win32 tool window style:', error)
+    return false
+  }
+}
+
+/**
+ * Re-asserts HWND_TOPMOST z-order without activating or moving the window.
+ * On Windows, showing an inactive or previously cloaked full-display overlay
+ * can leave it below Shell_TrayWnd / Shell_SecondaryTrayWnd; re-raising it to
+ * HWND_TOPMOST places it above the taskbar without stealing foreground focus.
+ */
+export const raiseWin32TopmostWindow = (
+  win?: BrowserWindow | null,
+): boolean => {
+  if (!win || os.platform() !== 'win32') return false
+  if (typeof win.isDestroyed === 'function' && win.isDestroyed()) return false
+
+  const api = getWin32WindowStyleApi()
+  if (!api) return false
+
+  const hwnd = getNativeWindowHandleBigInt(win)
+  if (!hwnd) return false
+
+  try {
+    return (
+      api.setWindowPos(
+        hwnd,
+        HWND_TOPMOST,
+        0,
+        0,
+        0,
+        0,
+        TOPMOST_RAISE_SWP_FLAGS,
+      ) !== 0
+    )
+  } catch (error) {
+    console.error('Failed to raise Win32 topmost window:', error)
     return false
   }
 }
