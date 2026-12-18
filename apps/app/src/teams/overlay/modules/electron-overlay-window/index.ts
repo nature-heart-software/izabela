@@ -189,7 +189,7 @@ export const ElectronOverlayWindow = () => {
     gkl.addListener(toggleOverlayWindowListener)
     const hasDisplaySetting = Boolean(
       settingsStore &&
-        ('display' in settingsStore || 'displayBounds' in settingsStore),
+      ('display' in settingsStore || 'displayBounds' in settingsStore),
     )
     if (hasDisplaySetting && settingsStore) {
       setDisplay(settingsStore.display, settingsStore.displayBounds)
@@ -315,10 +315,10 @@ export const ElectronOverlayWindow = () => {
               hasRightAlt && hasShift
                 ? nativeKey.withShiftAltGr
                 : hasRightAlt
-                ? nativeKey.withAltGr
-                : hasShift
-                ? nativeKey.withShift
-                : nativeKey.value
+                  ? nativeKey.withAltGr
+                  : hasShift
+                    ? nativeKey.withShift
+                    : nativeKey.value
             if (key) {
               emitIPCOverlayInputCharacter(key)
             }
