@@ -186,7 +186,6 @@ export const ElectronOverlayWindow = () => {
     gkl.addListener(toggleOverlayWindowListener)
     applyWin32ToolWindowStyle(window)
     window.showInactive()
-    applyWin32ToolWindowStyle(window)
     blockInputTimer = setTimeout(() => {
       if (generation !== showGeneration || window !== getWindow()) return
       if (!checkInputContext(window)) return
@@ -239,6 +238,7 @@ export const ElectronOverlayWindow = () => {
       const primaryDisplay = screen.getPrimaryDisplay()
       const display = findDisplay(allDisplays, id, boundsHint) || primaryDisplay
       window.setBounds(display.bounds)
+      applyWin32ToolWindowStyle(window)
     }
   }
 
@@ -287,10 +287,10 @@ export const ElectronOverlayWindow = () => {
               hasRightAlt && hasShift
                 ? nativeKey.withShiftAltGr
                 : hasRightAlt
-                  ? nativeKey.withAltGr
-                  : hasShift
-                    ? nativeKey.withShift
-                    : nativeKey.value
+                ? nativeKey.withAltGr
+                : hasShift
+                ? nativeKey.withShift
+                : nativeKey.value
             if (key) {
               emitIPCOverlayInputCharacter(key)
             }

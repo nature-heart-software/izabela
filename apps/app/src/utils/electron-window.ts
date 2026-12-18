@@ -12,9 +12,17 @@ const SWP_NOMOVE = 0x0002
 const SWP_NOZORDER = 0x0004
 const SWP_NOACTIVATE = 0x0010
 const SWP_FRAMECHANGED = 0x0020
+const SWP_NOOWNERZORDER = 0x0200
+const SWP_NOSENDCHANGING = 0x0400
 
 export const TOOL_WINDOW_SWP_FLAGS =
-  SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
+  SWP_NOMOVE |
+  SWP_NOSIZE |
+  SWP_NOZORDER |
+  SWP_NOACTIVATE |
+  SWP_FRAMECHANGED |
+  SWP_NOOWNERZORDER |
+  SWP_NOSENDCHANGING
 
 type Win32WindowStyleApi = {
   getWindowExStyle: (hwnd: bigint, index: number) => number | bigint
@@ -32,6 +40,8 @@ type Win32WindowStyleApi = {
     cy: number,
     flags: number,
   ) => number
+  setLastError: (errorCode: number) => void
+  getLastError: () => number
 }
 
 let cachedWin32Api: Win32WindowStyleApi | null | undefined
@@ -74,17 +84,18 @@ const getWin32WindowStyleApi = (): Win32WindowStyleApi | null => {
   }
   try {
     const user32 = koffi.load('user32.dll')
+    const kernel32 = koffi.load('kernel32.dll')
     const is64Bit = os.arch() === 'x64' || os.arch() === 'arm64'
     const getWindowExStyle = is64Bit
       ? user32.func(
-          'uintptr_t __stdcall GetWindowLongPtrW(uintptr_t hWnd, int nIndex)',
+          'intptr_t __stdcall GetWindowLongPtrW(uintptr_t hWnd, int nIndex)',
         )
       : user32.func(
           'uint32_t __stdcall GetWindowLongW(uintptr_t hWnd, int nIndex)',
         )
     const setWindowExStyle = is64Bit
       ? user32.func(
-          'uintptr_t __stdcall SetWindowLongPtrW(uintptr_t hWnd, int nIndex, uintptr_t dwNewLong)',
+          'intptr_t __stdcall SetWindowLongPtrW(uintptr_t hWnd, int nIndex, intptr_t dwNewLong)',
         )
       : user32.func(
           'uint32_t __stdcall SetWindowLongW(uintptr_t hWnd, int nIndex, uint32_t dwNewLong)',
@@ -92,10 +103,16 @@ const getWin32WindowStyleApi = (): Win32WindowStyleApi | null => {
     const setWindowPos = user32.func(
       'int __stdcall SetWindowPos(uintptr_t hWnd, uintptr_t hWndInsertAfter, int X, int Y, int cx, int cy, uint32_t uFlags)',
     )
+    const setLastError = kernel32.func(
+      'void __stdcall SetLastError(uint32_t dwErrCode)',
+    )
+    const getLastError = kernel32.func('uint32_t __stdcall GetLastError()')
     cachedWin32Api = {
       getWindowExStyle,
       setWindowExStyle,
       setWindowPos,
+      setLastError,
+      getLastError,
     }
   } catch (error) {
     console.error('Failed to load Win32 window style API:', error)
@@ -115,10 +132,16 @@ export const getNativeWindowHandleInt = (win: BrowserWindow) => {
 }
 
 export const getNativeWindowHandleBigInt = (
-  win: BrowserWindow,
+  win?: BrowserWindow | null,
 ): bigint | null => {
-  if (typeof win.getNativeWindowHandle !== 'function') return null
-  const hbuf = win.getNativeWindowHandle()
+  if (!win || typeof win.getNativeWindowHandle !== 'function') return null
+
+  let hbuf: Buffer
+  try {
+    hbuf = win.getNativeWindowHandle()
+  } catch {
+    return null
+  }
   if (!hbuf || hbuf.length < 4) return null
 
   if (hbuf.length >= 8) {
@@ -149,17 +172,32 @@ export const applyWin32ToolWindowStyle = (
   const hwnd = getNativeWindowHandleBigInt(win)
   if (!hwnd) return false
 
-  const rawStyle = api.getWindowExStyle(hwnd, GWL_EXSTYLE)
-  const currentStyle =
-    typeof rawStyle === 'bigint'
-      ? Number(BigInt.asUintN(32, rawStyle))
-      : Number(rawStyle) >>> 0
-  const nextStyle = ((currentStyle | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW) >>> 0
-  if (nextStyle === currentStyle) return false
+  try {
+    api.setLastError(0)
+    const rawStyle = api.getWindowExStyle(hwnd, GWL_EXSTYLE)
+    if ((rawStyle === 0 || rawStyle === 0n) && api.getLastError() !== 0) {
+      return false
+    }
 
-  api.setWindowExStyle(hwnd, GWL_EXSTYLE, nextStyle)
-  api.setWindowPos(hwnd, 0, 0, 0, 0, 0, TOOL_WINDOW_SWP_FLAGS)
-  return true
+    const currentStyle =
+      typeof rawStyle === 'bigint'
+        ? Number(BigInt.asUintN(32, rawStyle))
+        : Number(rawStyle) >>> 0
+    const nextStyle =
+      ((currentStyle | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW) >>> 0
+    if (nextStyle === currentStyle) return false
+
+    api.setLastError(0)
+    const prevStyle = api.setWindowExStyle(hwnd, GWL_EXSTYLE, nextStyle)
+    if ((prevStyle === 0 || prevStyle === 0n) && api.getLastError() !== 0) {
+      return false
+    }
+
+    return api.setWindowPos(hwnd, 0, 0, 0, 0, 0, TOOL_WINDOW_SWP_FLAGS) !== 0
+  } catch (error) {
+    console.error('Failed to apply Win32 tool window style:', error)
+    return false
+  }
 }
 
 /**
@@ -181,6 +219,11 @@ export const setWin32WindowCloak = (
   const hwnd = getNativeWindowHandleBigInt(win)
   if (!hwnd) return false
 
-  const value = new Uint32Array([cloaked ? 1 : 0])
-  return api.setWindowAttribute(hwnd, DWMWA_CLOAK, value, 4) === 0
+  try {
+    const value = new Uint32Array([cloaked ? 1 : 0])
+    return api.setWindowAttribute(hwnd, DWMWA_CLOAK, value, 4) === 0
+  } catch (error) {
+    console.error('Failed to set Win32 window cloak:', error)
+    return false
+  }
 }

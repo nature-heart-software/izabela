@@ -76,8 +76,10 @@ function fixture({
     setResizable(next) {
       resizable = next
       resizableCalls.push(next)
+      styleEvents.push(`setResizable:${next}`)
     },
     setBounds(nextBounds) {
+      styleEvents.push('setBounds')
       if (clampUnresizable && !resizable) {
         bounds = { ...nextBounds, width: bounds.width, height: bounds.height }
         return
@@ -93,6 +95,7 @@ function fixture({
         bounds = { ...driftBoundsOnShow }
       }
       if (!wasVisible) window.emit('show')
+      styleEvents.push('show:end')
     },
     hide() {
       visible = false
@@ -252,6 +255,7 @@ function fixture({
   const controller = ElectronMessengerWindow()
   return {
     controller,
+    window,
     restarts: () => restarts,
     patches: () => patches,
     foregroundLookups: () => foregroundLookups,
@@ -526,22 +530,63 @@ test('repeated mouse movement inside a focused messenger avoids redundant store 
   assert.equal(f.foregroundLookups(), lookupsAfterFocus)
 })
 
-test('WS_EX_TOOLWINDOW is applied before showing and re-asserted across focus and blur transitions', async () => {
+test('WS_EX_TOOLWINDOW is applied with the window instance across start, show, focus, blur, and clamped setDisplay transitions', async () => {
   const f = fixture()
   await f.start()
-  assert.equal(f.toolWindowCalls().length >= 1, true)
+  assert.deepEqual(f.toolWindowCalls(), [f.window])
+  assert.deepEqual(f.styleEvents(), ['applyToolWindow'])
 
+  const beforeFocus = f.styleEvents().length
   f.controller.focus('keyboard')
-  const eventsAfterFocus = f.styleEvents()
-  const ignoreFalseIdx = eventsAfterFocus.indexOf('setIgnoreMouseEvents:false')
-  const showIdx = eventsAfterFocus.indexOf('show')
-  const focusIdx = eventsAfterFocus.indexOf('focus')
-  assert.ok(ignoreFalseIdx !== -1 && showIdx > ignoreFalseIdx)
-  assert.equal(eventsAfterFocus[ignoreFalseIdx + 1], 'applyToolWindow')
-  assert.equal(eventsAfterFocus[focusIdx + 1], 'applyToolWindow')
+  assert.deepEqual(f.styleEvents().slice(beforeFocus), [
+    'setFocusable:true',
+    'setIgnoreMouseEvents:false',
+    'applyToolWindow',
+    'show',
+    'applyToolWindow',
+    'show:end',
+    'focus',
+    'applyToolWindow',
+  ])
 
+  const beforeBlur = f.styleEvents().length
   await f.controller.blur()
-  assert.equal(f.styleEvents().at(-1), 'applyToolWindow')
+  assert.deepEqual(f.styleEvents().slice(beforeBlur), [
+    'blur',
+    'setIgnoreMouseEvents:true',
+    'setFocusable:false',
+    'applyToolWindow',
+  ])
+
+  // Direct window 'show' event listener re-applies WS_EX_TOOLWINDOW with the actual window instance.
+  const beforeShowEvent = f.styleEvents().length
+  f.window.emit('show')
+  assert.deepEqual(f.styleEvents().slice(beforeShowEvent), ['applyToolWindow'])
+  assert.deepEqual(f.toolWindowCalls(), [
+    f.window,
+    f.window,
+    f.window,
+    f.window,
+    f.window,
+    f.window,
+  ])
+
+  // setDisplay unclamping branch (setResizable(true) -> setBounds -> setResizable(false)) re-applies WS_EX_TOOLWINDOW.
+  const fClamped = fixture({ clampUnresizable: true })
+  await fClamped.start()
+  const callsBeforeSetDisplay = fClamped.toolWindowCalls().length
+  const eventsBeforeSetDisplay = fClamped.styleEvents().length
+  fClamped.controller.setDisplay(secondaryDisplay.id, secondaryDisplay.bounds)
+  assert.deepEqual(fClamped.styleEvents().slice(eventsBeforeSetDisplay), [
+    'setBounds',
+    'setResizable:true',
+    'setBounds',
+    'setResizable:false',
+    'applyToolWindow',
+  ])
+  assert.deepEqual(fClamped.toolWindowCalls().slice(callsBeforeSetDisplay), [
+    fClamped.window,
+  ])
 })
 
 test('showing a hidden window cloaks via DWM until renderer confirms fresh frame, ignores mouse blur/click while cloaked, and uncloaks cleanly on fallback or hide', async () => {

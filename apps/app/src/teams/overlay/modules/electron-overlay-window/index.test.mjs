@@ -15,7 +15,8 @@ function fixture({ displays = [{ id: 1, bounds: {} }], canBlock = true } = {}) {
     timers = new Map(),
     blocks = [],
     commands = [],
-    toolWindowCalls = []
+    toolWindowCalls = [],
+    styleEvents = []
   let released = true,
     nextTimer = 0,
     now = 0
@@ -92,7 +93,10 @@ function fixture({ displays = [{ id: 1, bounds: {} }], canBlock = true } = {}) {
       },
       '@/features/display/utils': displayUtils,
       '@/utils/electron-window': {
-        applyWin32ToolWindowStyle: (win) => toolWindowCalls.push(win),
+        applyWin32ToolWindowStyle: (win) => {
+          toolWindowCalls.push(win)
+          styleEvents.push({ event: 'applyToolWindow', win })
+        },
       },
     },
     {
@@ -120,10 +124,13 @@ function fixture({ displays = [{ id: 1, bounds: {} }], canBlock = true } = {}) {
       },
       showInactive() {
         this.visible = true
+        styleEvents.push({ event: 'showInactive', win: this })
         this.emit('show')
+        styleEvents.push({ event: 'showInactive:end', win: this })
       },
       setBounds(bounds) {
         this.bounds = { ...bounds }
+        styleEvents.push({ event: 'setBounds', win: this })
       },
       destroy() {
         this.destroyed = true
@@ -142,6 +149,7 @@ function fixture({ displays = [{ id: 1, bounds: {} }], canBlock = true } = {}) {
     makeWindow,
     commands,
     toolWindowCalls,
+    styleEvents,
     release() {
       released = true
       ;[...keys].forEach((fn) => fn({ state: 'UP' }, {}))
@@ -445,13 +453,79 @@ test('recreating the overlay restores saved monitor bounds after display IDs cha
   replacement.destroy()
 })
 
-test('WS_EX_TOOLWINDOW is applied on overlay start and show', async () => {
-  const f = fixture(),
-    w = f.makeWindow()
+test('WS_EX_TOOLWINDOW is applied on overlay start, show, setDisplay, and recreation without redundant show calls', async () => {
+  const primary = {
+    id: 1,
+    bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+  }
+  const secondary = {
+    id: 2,
+    bounds: { x: 1920, y: 0, width: 1280, height: 1024 },
+  }
+  const f = fixture({ displays: [primary, secondary] })
+  const w = f.makeWindow()
+
   f.controller.start(w)
-  assert.equal(f.toolWindowCalls.includes(w), true)
-  const countAfterStart = f.toolWindowCalls.length
-  await f.controller.show()
-  assert.equal(f.toolWindowCalls.length > countAfterStart, true)
+  assert.deepEqual(f.toolWindowCalls, [w])
+  assert.deepEqual(f.styleEvents, [{ event: 'applyToolWindow', win: w }])
+
+  // Initial settings ready triggers setDisplay, which sets bounds and re-applies tool-window style.
+  await new Promise(setImmediate)
+  assert.deepEqual(f.styleEvents, [
+    { event: 'applyToolWindow', win: w },
+    { event: 'setBounds', win: w },
+    { event: 'applyToolWindow', win: w },
+  ])
+
+  // Explicit display switch re-applies WS_EX_TOOLWINDOW after setBounds.
+  const beforeSetDisplay = f.styleEvents.length
+  f.controller.setDisplay(secondary.id, secondary.bounds)
+  assert.deepEqual(f.styleEvents.slice(beforeSetDisplay), [
+    { event: 'setBounds', win: w },
+    { event: 'applyToolWindow', win: w },
+  ])
+
+  // show() applies WS_EX_TOOLWINDOW once before showInactive() and once inside window.on('show'),
+  // without a redundant third call after showInactive() returns.
+  const beforeShow = f.styleEvents.length
+  assert.equal(await f.controller.show(), true)
+  assert.deepEqual(f.styleEvents.slice(beforeShow), [
+    { event: 'applyToolWindow', win: w },
+    { event: 'showInactive', win: w },
+    { event: 'applyToolWindow', win: w },
+    { event: 'showInactive:end', win: w },
+  ])
+  assert.deepEqual(f.toolWindowCalls, [w, w, w, w, w])
+
+  // Recreating the overlay after close applies WS_EX_TOOLWINDOW to the replacement window instance.
   w.destroy()
+  const replacement = f.makeWindow()
+  const beforeRecreate = f.styleEvents.length
+  const callsBeforeRecreate = f.toolWindowCalls.length
+  f.controller.start(replacement)
+  assert.deepEqual(f.styleEvents.slice(beforeRecreate), [
+    { event: 'applyToolWindow', win: replacement },
+  ])
+  await new Promise(setImmediate)
+  assert.deepEqual(f.styleEvents.slice(beforeRecreate), [
+    { event: 'applyToolWindow', win: replacement },
+    { event: 'setBounds', win: replacement },
+    { event: 'applyToolWindow', win: replacement },
+  ])
+
+  const beforeReplacementShow = f.styleEvents.length
+  assert.equal(await f.controller.show(), true)
+  assert.deepEqual(f.styleEvents.slice(beforeReplacementShow), [
+    { event: 'applyToolWindow', win: replacement },
+    { event: 'showInactive', win: replacement },
+    { event: 'applyToolWindow', win: replacement },
+    { event: 'showInactive:end', win: replacement },
+  ])
+  assert.deepEqual(f.toolWindowCalls.slice(callsBeforeRecreate), [
+    replacement,
+    replacement,
+    replacement,
+    replacement,
+  ])
+  replacement.destroy()
 })
